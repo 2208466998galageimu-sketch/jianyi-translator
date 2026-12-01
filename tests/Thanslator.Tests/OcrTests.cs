@@ -6,6 +6,26 @@ namespace Thanslator.Tests;
 public sealed class OcrTests
 {
     [Theory]
+    [InlineData("Read configuration", "configuration", "Segoe UI")]
+    [InlineData("简体中文测试", "中文", "Microsoft YaHei UI")]
+    public async Task BasicOcr_RecognizesLocalTextWithoutPaddle(string text, string expected, string fontName)
+    {
+        Assert.True(ScreenOcrCapture.IsAvailable(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"))));
+        using var bitmap = new System.Drawing.Bitmap(640, 100);
+        using var font = new System.Drawing.Font(fontName, 36, System.Drawing.GraphicsUnit.Pixel);
+        using (var graphics = System.Drawing.Graphics.FromImage(bitmap))
+        {
+            graphics.Clear(System.Drawing.Color.White);
+            graphics.DrawString(text, font, System.Drawing.Brushes.Black, 12, 12);
+        }
+        using var buffer = new MemoryStream();
+        bitmap.Save(buffer, System.Drawing.Imaging.ImageFormat.Png);
+        var result = await BasicOcr.RecognizeAsync(buffer.ToArray(), CancellationToken.None);
+        Assert.Contains(result, line => line.Text.Replace(" ", "").Contains(expected, StringComparison.Ordinal));
+        Assert.All(result, line => Assert.True(line.Bounds.Width > 0 && line.Bounds.Height > 0));
+    }
+
+    [Theory]
     [InlineData(3840, 2160)]
     [InlineData(2160, 2160)]
     [InlineData(1200, 700)]

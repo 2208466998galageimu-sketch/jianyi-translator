@@ -7,6 +7,32 @@ namespace Thanslator.Tests;
 public sealed class SettingsRepositoryTests
 {
     [Fact]
+    public async Task LocalAutoDirection_RequiresOptInAndSurvivesReopening()
+    {
+        var path = NewDatabasePath();
+        try
+        {
+            var settings = new SettingsRepository(path);
+            await settings.InitializeAsync();
+            var draft = await settings.LoadAsync();
+            Assert.False(draft.LocalMtAutoDirection);
+            Assert.Empty(draft.LocalMtExcludedLanguages);
+            draft.SourceLang = "zh-Hans";
+            draft.TargetLang = "en";
+            draft.LocalMtAutoDirection = true;
+            draft.LocalMtExcludedLanguages = ["fr", "ja"];
+            await settings.SaveAsync(draft);
+
+            var reopened = await new SettingsRepository(path).LoadAsync();
+            Assert.True(reopened.LocalMtAutoDirection);
+            Assert.Equal(new[] { "fr", "ja" }, reopened.LocalMtExcludedLanguages);
+            Assert.Equal("zh-Hans", reopened.SourceLang);
+            Assert.Equal("en", reopened.TargetLang);
+        }
+        finally { Cleanup(path); }
+    }
+
+    [Fact]
     public async Task PersonalTerms_PersistIndependentlyByCaseAndLanguage()
     {
         var path = NewDatabasePath();

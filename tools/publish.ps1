@@ -22,6 +22,9 @@
 .PARAMETER OcrComponentDirectory
     已构建的 OCR 组件目录；提供后加入默认不勾选的可选安装项，不自动启用 OCR。
 
+.PARAMETER OcrVcRuntimeDirectory
+    Visual Studio 的 x64 Microsoft.VC14x.CRT 可再分发目录；默认从本机 Visual Studio 查找。
+
 .EXAMPLE
     powershell -NoProfile -ExecutionPolicy Bypass -File tools\publish.ps1
     powershell -NoProfile -ExecutionPolicy Bypass -File tools\publish.ps1 -SkipTests
@@ -30,7 +33,8 @@
 param(
     [switch] $SkipTests,
     [string] $Makensis = '',
-    [string] $OcrComponentDirectory = ''
+    [string] $OcrComponentDirectory = '',
+    [string] $OcrVcRuntimeDirectory = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -42,6 +46,20 @@ if (-not (Test-Path -LiteralPath $dotnet)) { $dotnet = 'dotnet' }
 $appProject = Join-Path $repoRoot 'src\Thanslator.App\Thanslator.App.csproj'
 $publishDir = Join-Path $repoRoot 'dist\M5-folder'
 $hostSrc = Join-Path $repoRoot 'build\LocalMtHostMultilingual\Release'
+$ocrRuntimeFiles = 'msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll'
+if (-not $OcrVcRuntimeDirectory) {
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+    if (Test-Path -LiteralPath $vswhere) {
+        $vsRoot = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Redist.14.Latest -property installationPath
+        if ($vsRoot) {
+            $OcrVcRuntimeDirectory = Get-ChildItem -Path (Join-Path $vsRoot 'VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT') -Directory |
+                Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+        }
+    }
+}
+if (!$OcrVcRuntimeDirectory -or ($ocrRuntimeFiles | Where-Object {
+    !(Test-Path -LiteralPath (Join-Path $OcrVcRuntimeDirectory $_) -PathType Leaf)
+})) { throw '未找到基础 OCR 所需的 x64 VC++ 可再分发文件，请指定 -OcrVcRuntimeDirectory。' }
 
 if (-not $Makensis) {
     $candidates = @(
@@ -74,6 +92,9 @@ if ($LASTEXITCODE -ne 0) { throw 'dotnet restore 失败' }
 Write-Host '== 4/6 发布 ==' -ForegroundColor Cyan
 & $dotnet publish $appProject -c Release -r win-x64 --self-contained true -o $publishDir --no-restore
 if ($LASTEXITCODE -ne 0) { throw 'dotnet publish 失败' }
+foreach ($file in $ocrRuntimeFiles) {
+    Copy-Item -LiteralPath (Join-Path $OcrVcRuntimeDirectory $file) -Destination $publishDir
+}
 
 Write-Host '== 5/6 整理发布目录 ==' -ForegroundColor Cyan
 $hostExe = Join-Path $hostSrc 'Thanslator.LocalMtHost.exe'

@@ -5,6 +5,19 @@ namespace Thanslator.Tests;
 
 public sealed class DictionaryServiceTests
 {
+    [Theory]
+    [InlineData("latency", "时延")]
+    [InlineData("absolute path", "绝对路径")]
+    public async Task LookupAsync_StarterWorksWithoutInstalledDictionary(string word, string expected)
+    {
+        var missing = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"), "dict.sqlite");
+        var service = new DictionaryService(missing, missing);
+        var result = await service.LookupAsync(word);
+        Assert.False(service.IsAvailable);
+        Assert.Equal("基础英中词典", result.Source);
+        Assert.Contains(result.Senses, sense => sense.Glosses.Contains(expected));
+    }
+
     [Fact]
     public async Task LookupAsync_ParsesPosAndGlosses()
     {

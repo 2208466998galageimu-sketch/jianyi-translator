@@ -12,6 +12,9 @@ public sealed class ScreenOcrCapture : IDisposable
     private OcrHostClient? _client;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
+    public static bool IsAvailable(string componentDirectory) =>
+        OcrHostClient.IsConfigured(componentDirectory) || BasicOcr.IsAvailable;
+
     public async Task<CaptureResult> CaptureAsync(nint hwnd, CaptureResult evidence, bool explicitRequest,
         string componentDirectory, CancellationToken cancellationToken)
     {
@@ -50,16 +53,12 @@ public sealed class ScreenOcrCapture : IDisposable
     private async Task<CaptureResult> CaptureCoreAsync(nint hwnd, CaptureResult? evidence, RectD? manualRegion,
         string componentDirectory, CancellationToken cancellationToken)
     {
-        if (!OcrHostClient.IsConfigured(componentDirectory)) return new(CaptureStatus.OcrUnavailable);
+        var usePaddle = OcrHostClient.IsConfigured(componentDirectory);
+        if (!usePaddle && !BasicOcr.IsAvailable) return new(CaptureStatus.OcrUnavailable);
         if (!await _gate.WaitAsync(0, cancellationToken)) return new(CaptureStatus.Busy);
         byte[]? png = null;
         try
         {
-            if (_client is null || !string.Equals(_client.DirectoryPath, componentDirectory, StringComparison.OrdinalIgnoreCase))
-            {
-                _client?.Dispose();
-                _client = new OcrHostClient(componentDirectory);
-            }
             var allowed = CaptureSecurity.CheckWindow(hwnd);
             if (allowed != CaptureStatus.Success) return new(allowed);
             if (!NativeMethods.GetCursorPos(out var point) || !GetClientRect(hwnd, out var client) ||
@@ -137,7 +136,20 @@ public sealed class ScreenOcrCapture : IDisposable
             if (allowed != CaptureStatus.Success) return new(allowed);
             if (IsOccluded(hwnd, region, out var afterWindows) || !ownWindows.SequenceEqual(afterWindows))
                 return new(CaptureStatus.OcrOccluded);
-            var lines = await _client.RecognizeAsync(png, recognitionSize.Width, recognitionSize.Height, cancellationToken);
+            IReadOnlyList<OcrLine> lines;
+            if (usePaddle)
+            {
+                if (_client is null || !string.Equals(_client.DirectoryPath, componentDirectory, StringComparison.OrdinalIgnoreCase))
+                {
+                    _client?.Dispose();
+                    _client = new OcrHostClient(componentDirectory);
+                }
+                lines = await _client.RecognizeAsync(png, recognitionSize.Width, recognitionSize.Height, cancellationToken);
+            }
+            else
+            {
+                lines = await BasicOcr.RecognizeAsync(png, cancellationToken);
+            }
             var screenLines = lines.Select(line => line with { Bounds = line.Bounds with
                 { Left = line.Bounds.Left * region.Width / recognitionSize.Width + region.Left,
                     Top = line.Bounds.Top * region.Height / recognitionSize.Height + region.Top,
@@ -158,7 +170,8 @@ public sealed class ScreenOcrCapture : IDisposable
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { return new(CaptureStatus.Canceled); }
         catch (OperationCanceledException) { return new(CaptureStatus.Timeout); }
         catch (Exception ex) when (ex is IOException or System.Text.Json.JsonException or System.ComponentModel.Win32Exception or
-            System.Runtime.InteropServices.ExternalException or InvalidOperationException or ArgumentException or KeyNotFoundException)
+            System.Runtime.InteropServices.ExternalException or InvalidOperationException or ArgumentException or KeyNotFoundException or
+            Tesseract.TesseractException or DllNotFoundException or TypeInitializationException)
         { return new(CaptureStatus.OcrFailed); }
         finally { if (png is not null) Array.Clear(png); _gate.Release(); }
     }

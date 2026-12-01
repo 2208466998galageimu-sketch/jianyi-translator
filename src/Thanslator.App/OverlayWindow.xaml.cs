@@ -52,19 +52,27 @@ public partial class OverlayWindow : Window
     }
 
     public event EventHandler? Dismissed;
-    public event EventHandler? ModelSettingsRequested;
+    public event Action<SelectionSnapshot, bool>? ModelSettingsRequested;
 
-    public Func<RectD?>? ManualOcrAnchor { get; set; }
-    public bool IsManualOcrVisible => IsVisible && _snapshot?.IsManualOcr == true;
+    public Func<RectD?>? ControlAnchor { get; set; }
+    public bool IsControlAnchoredVisible => IsVisible && _snapshot?.IsControlAnchored == true;
+    public bool IsInputVisible => IsVisible && _snapshot?.Method == SelectionCaptureMethod.Input;
 
-    public void RepositionManualOcr()
+    internal void HoldResultForRetry(SelectionSnapshot snapshot)
     {
-        if (IsManualOcrVisible && ManualOcrAnchor?.Invoke() is { } anchor)
+        _snapshot = snapshot;
+        _lifetime.Stop();
+        RepositionControlResult();
+    }
+
+    public void RepositionControlResult()
+    {
+        if (IsControlAnchoredVisible && ControlAnchor?.Invoke() is { } anchor)
             PositionBelowSelection(new WindowInteropHelper(this).Handle, anchor);
     }
 
     private static SurfaceMode GetSurface(SelectionSnapshot snapshot, AppSettings settings) =>
-        snapshot.IsManualOcr ? SurfaceMode.Panel : settings.SurfaceMode;
+        snapshot.IsControlAnchored ? SurfaceMode.Panel : settings.SurfaceMode;
 
     public SurfaceMode CurrentSurface { get; private set; } = SurfaceMode.Tooltip;
 
@@ -84,7 +92,7 @@ public partial class OverlayWindow : Window
         SelectionSnapshot snapshot,
         string translation,
         AppSettings settings,
-        string providerLabel = "OPUS-MT · 本地 MT", string badge = "本地 MT", bool isLocal = true,
+        string providerLabel = "离线翻译", string badge = "离线翻译", bool isLocal = true,
         bool openModelSettings = false)
     {
         ShowCore(
@@ -189,7 +197,9 @@ public partial class OverlayWindow : Window
     }
 
     public void ShowLookup(SelectionSnapshot snapshot, DictionaryResult result, AppSettings settings,
-        string? providerLabel = null, bool openModelSettings = false)
+        string? providerLabel = null, bool openModelSettings = false, bool chooseSourceLanguage = false,
+        bool setupOfflineTranslation = false, TranslationRetry retryAction = TranslationRetry.Retry,
+        IReadOnlyList<string>? localSourceChoices = null)
     {
         var maxSenses = GetSurface(snapshot, settings) == SurfaceMode.Panel ? 6 : 3;
         var source = result.Found ? result.Headword ?? snapshot.Text : snapshot.Text;
@@ -214,10 +224,29 @@ public partial class OverlayWindow : Window
             source,
             details,
             BuildHint(snapshot, sourceLabel),
-            GetSurface(snapshot, settings),
+            chooseSourceLanguage || retryAction != TranslationRetry.Retry ? SurfaceMode.Panel : GetSurface(snapshot, settings),
             snapshot,
-            openModelSettings);
+            openModelSettings || setupOfflineTranslation);
+        if (setupOfflineTranslation)
+        {
+            ModelSettingsButton.Content = "下载中英离线翻译";
+            ModelSettingsButton.Tag = true;
+        }
         if(!result.Found){CopyTranslationButton.Visibility=Visibility.Collapsed;RetryButton.Visibility=Visibility.Visible;}
+        RetryButton.Tag = retryAction;
+        RetryButton.Content = retryAction switch
+        {
+            TranslationRetry.TryWord => "试译这个词",
+            TranslationRetry.ReverseDirection => "切换中译英并重试",
+            _ => "重试"
+        };
+        if (setupOfflineTranslation) RetryButton.Visibility = Visibility.Collapsed;
+        if (chooseSourceLanguage)
+        {
+            SourceLanguageButton.Tag = (object?)localSourceChoices ?? settings.TargetLang;
+            SourceLanguageButton.Visibility = Visibility.Visible;
+            RetryButton.Visibility = Visibility.Collapsed;
+        }
     }
 
     public void ShowKnowledge(KnowledgeMatches matches)
@@ -235,6 +264,14 @@ public partial class OverlayWindow : Window
 
     public void HideOverlay()
     {
+        var clearInput = _snapshot?.Method == SelectionCaptureMethod.Input;
+        _snapshot = null;
+        if (clearInput)
+        {
+            InputText.Clear();
+            DetailsText.Text = "";
+            ResultDetailsText.Text = "";
+        }
         ResetAdjustment();
         _lifetime.Stop();
         KnowledgeDetails.Visibility = Visibility.Collapsed;
@@ -271,14 +308,20 @@ public partial class OverlayWindow : Window
         KnowledgeText.Text = "";
         if (openModelSettings) surface = SurfaceMode.Panel;
         ModelSettingsButton.Visibility = openModelSettings ? Visibility.Visible : Visibility.Collapsed;
+        ModelSettingsButton.Content = "模型配置";
+        ModelSettingsButton.Tag = false;
         CurrentSurface = surface;
         ResultActions.Visibility=surface==SurfaceMode.Panel?Visibility.Visible:Visibility.Collapsed;
         CopyTranslationButton.Visibility=Visibility.Visible;RetryButton.Visibility=Visibility.Collapsed;
+        SourceLanguageButton.Visibility = Visibility.Collapsed;
         ResultDetails.Visibility=Visibility.Collapsed;ResultDetails.IsExpanded=false;ResultDetailsText.Text=hint;
         var maxSource = surface == SurfaceMode.Tooltip ? 420 : int.MaxValue;
         var maxDetails = surface == SurfaceMode.Tooltip ? 700 : int.MaxValue;
-        SourceText.Visibility = snapshot.IsManualOcr ? Visibility.Collapsed : Visibility.Visible;
-        SourceText.Text = snapshot.IsManualOcr ? string.Empty : Truncate(source, maxSource);
+        var input = snapshot.Method == SelectionCaptureMethod.Input;
+        InputPanel.Visibility = input ? Visibility.Visible : Visibility.Collapsed;
+        var hasSourceEditor = snapshot.IsManualOcr || input;
+        SourceText.Visibility = hasSourceEditor ? Visibility.Collapsed : Visibility.Visible;
+        SourceText.Text = hasSourceEditor ? string.Empty : Truncate(source, maxSource);
         DetailsText.Text = Truncate(details, maxDetails);
         BadgeText.Text = badge;
         HintText.Text = hint;
@@ -301,7 +344,7 @@ public partial class OverlayWindow : Window
         Width = surface == SurfaceMode.Panel ? 440 : 360;
 
         var hwnd = new WindowInteropHelper(this).EnsureHandle();
-        NativeWindowStyles.ApplyOverlayStyles(hwnd, clickThrough: surface == SurfaceMode.Tooltip);
+        NativeWindowStyles.ApplyOverlayStyles(hwnd, clickThrough: surface == SurfaceMode.Tooltip, allowActivation: input);
 
         Opacity = 0;
         if (!IsVisible)
@@ -313,7 +356,7 @@ public partial class OverlayWindow : Window
             UpdateLayout();
         }
 
-        var anchor = snapshot.IsManualOcr ? ManualOcrAnchor?.Invoke() : snapshot.Bounds;
+        var anchor = snapshot.IsControlAnchored ? ControlAnchor?.Invoke() : snapshot.Bounds;
         if (anchor is { } bounds) PositionBelowSelection(hwnd, bounds);
         Opacity = 1;
     }
@@ -379,11 +422,15 @@ public partial class OverlayWindow : Window
         SelectionCaptureMethod.IAccessible2 => "IAccessible2",
         SelectionCaptureMethod.Clipboard => "剪贴板",
         SelectionCaptureMethod.Ocr => "屏幕 OCR",
+        SelectionCaptureMethod.Input => "手动输入",
         _ => "快捷键"
     };
 
-    private void ModelSettingsButton_Click(object sender, RoutedEventArgs e) =>
-        ModelSettingsRequested?.Invoke(this, EventArgs.Empty);
+    private void ModelSettingsButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_snapshot is { } snapshot)
+            ModelSettingsRequested?.Invoke(snapshot, ModelSettingsButton.Tag is true);
+    }
 
     private void CloseButton_Click(object sender, RoutedEventArgs e)
     {

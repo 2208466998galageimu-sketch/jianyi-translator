@@ -66,7 +66,7 @@ public partial class PopperWindow : Window
         _loading=true;
         try
         {
-            UpdateTranslationButtons();
+            UpdateKnowledgeComboVisibility();
             KnowledgeComboPicker.Items.Clear();
             KnowledgeComboPicker.Items.Add(new ComboBoxItem{Content="不使用知识库",Tag=""});
             foreach(var combo in combinations)KnowledgeComboPicker.Items.Add(new ComboBoxItem{Content=combo.Name,Tag=combo.Id});
@@ -84,6 +84,10 @@ public partial class PopperWindow : Window
     private void MoreSettings_Click(object sender, RoutedEventArgs e) => MoreSettingsRequested?.Invoke(this, EventArgs.Empty);
 
     public event EventHandler? RegionOcrRequested;
+    public event EventHandler? InputTranslationRequested;
+
+    private void InputTranslationButton_Click(object sender, RoutedEventArgs e) =>
+        InputTranslationRequested?.Invoke(this, EventArgs.Empty);
 
     private void RegionOcrButton_Click(object sender, RoutedEventArgs e) =>
         RegionOcrRequested?.Invoke(this, EventArgs.Empty);
@@ -299,7 +303,7 @@ public partial class PopperWindow : Window
             ModeLiteralItem.IsChecked = _settings.LiteralMode;
             ModeFluentItem.IsChecked = !_settings.LiteralMode;
             PhrasePanel.Visibility = _settings.LiteralMode ? Visibility.Visible : Visibility.Collapsed;
-            KnowledgeComboPicker.Visibility=!_settings.LiteralMode&&_settings.TranslationMode!=SentenceTranslationMode.LocalMt?Visibility.Visible:Visibility.Collapsed;
+            UpdateKnowledgeComboVisibility();
             PhraseToggle.IsChecked = _settings.IncludePhrases;
         }
         finally

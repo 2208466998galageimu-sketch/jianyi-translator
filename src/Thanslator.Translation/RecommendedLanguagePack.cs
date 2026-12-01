@@ -21,7 +21,8 @@ public static class RecommendedLanguagePack
         IProgress<string>? progress, CancellationToken token)
     {
         var root = Path.Combine(downloadRoot, "language-packs", Id);
-        foreach (var file in Files) await ModelFileDownload.EnsureAsync(http, root, file, progress, token);
+        await ModelFileDownload.EnsurePackageAsync(http, root, Files, progress, token);
+        progress?.Report("整包下载完成，正在校验语言包…");
         var directions = LanguagePack.RecommendedLanguages.SelectMany(from => LanguagePack.RecommendedLanguages
             .Where(to => to != from).Select(to => new LanguageDirection(from, to, "."))).ToArray();
         var license=await File.ReadAllBytesAsync(Path.Combine(AppPaths.AssetsDirectory,"licenses","M2M100-fairseq-LICENSE.txt"),token);

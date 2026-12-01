@@ -1,4 +1,9 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <PackageReference Include="NTextCat" Version="0.3.65" GeneratePathProperty="true" />
+    <EmbeddedResource Include="$(PkgNTextCat)/content/Core14.profile.xml" LogicalName="Thanslator.Core14.profile.xml" />
+  </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\Thanslator.Core\Thanslator.Core.csproj" />

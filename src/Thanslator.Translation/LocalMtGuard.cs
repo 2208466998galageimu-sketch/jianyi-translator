@@ -3,7 +3,8 @@ using System.Text.RegularExpressions;
 
 namespace Thanslator.Translation;
 
-public sealed record LocalMtValidation(bool Allowed, string? Message)
+public sealed record LocalMtValidation(bool Allowed, string? Message,
+    bool NeedsLanguageChange = false, bool CanReverseChineseEnglish = false)
 {
     public static LocalMtValidation Ok { get; } = new(true, null);
 
@@ -11,12 +12,13 @@ public sealed record LocalMtValidation(bool Allowed, string? Message)
 }
 
 /// <summary>
-/// 本地 MT 是英→中模型。调用前挡住明显不支持/无意义的输入，调用后挡住空译文、
+/// 本地翻译调用前挡住明显不匹配或无意义的输入，调用后挡住空译文、
 /// 乱码和原样返回，避免把垃圾结果展示给用户；不依赖网络，也不编造内容。
 /// </summary>
 public static class LocalMtGuard
 {
-    public static LocalMtValidation ValidateInput(string text, string sourceLanguage = "en", string targetLanguage = "zh-Hans")
+    public static LocalMtValidation ValidateInput(string text, string sourceLanguage = "en", string targetLanguage = "zh-Hans",
+        bool checkDirection = true)
     {
         if (string.IsNullOrWhiteSpace(text))
         {
@@ -25,6 +27,7 @@ public static class LocalMtGuard
 
         var latin = 0;
         var cjk = 0;
+        var kanaOrHangul = false;
         var digits = 0;
         var otherLetters = 0;
 
@@ -38,6 +41,7 @@ public static class LocalMtGuard
             else if (IsCjk(value))
             {
                 cjk++;
+                kanaOrHangul |= value is >= 0x3040 and <= 0x30FF or >= 0xAC00 and <= 0xD7AF;
             }
             else if (Rune.IsDigit(rune))
             {
@@ -54,9 +58,11 @@ public static class LocalMtGuard
             return LocalMtValidation.Block("未识别到可翻译的文本（只有符号或空白）");
         }
 
-        if (sourceLanguage is "en" or "auto" && targetLanguage == "zh-Hans" && cjk >= 2 && cjk > latin * 2)
+        if (checkDirection && sourceLanguage is "en" or "auto" && targetLanguage == "zh-Hans" && cjk >= 2 && cjk > latin * 2)
         {
-            return LocalMtValidation.Block("本地模型仅支持英→中，当前文本包含较多中文/日文/韩文，已跳过机器翻译");
+            return new LocalMtValidation(false, "当前方向为英→中，原文更像中日韩文字，请检查翻译方向。",
+                NeedsLanguageChange: true,
+                CanReverseChineseEnglish: sourceLanguage == "en" && !kanaOrHangul);
         }
 
         return LocalMtValidation.Ok;

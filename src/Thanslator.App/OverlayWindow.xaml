@@ -56,6 +56,18 @@
                           VerticalScrollBarVisibility="Auto"
                           HorizontalScrollBarVisibility="Disabled">
                 <StackPanel>
+                    <StackPanel x:Name="InputPanel" Visibility="Collapsed">
+                        <Label Target="{Binding ElementName=InputText}" Content="输入或粘贴原文"
+                               Foreground="{StaticResource TextPrimaryBrush}" Padding="0,0,0,6" />
+                        <TextBox x:Name="InputText" AcceptsReturn="True" TextWrapping="Wrap"
+                                 MinHeight="76" MaxHeight="155" MaxLength="8001" Padding="8"
+                                 VerticalScrollBarVisibility="Auto" TextChanged="InputText_Changed"
+                                 Background="{StaticResource PopperBackgroundBrush}" Foreground="{StaticResource TextPrimaryBrush}"
+                                 BorderBrush="{StaticResource TrackOffBrush}" SelectionBrush="{StaticResource BrandBlueBrush}" />
+                        <Button x:Name="InputTranslateButton" Content="翻译" IsEnabled="False"
+                                Style="{StaticResource GhostButton}" HorizontalAlignment="Left" Margin="0,6,0,0"
+                                Click="InputTranslate_Click" />
+                    </StackPanel>
                     <TextBlock x:Name="SourceText"
                                TextWrapping="Wrap"
                                FontSize="14"
@@ -74,6 +86,7 @@
                     <WrapPanel x:Name="ResultActions" Margin="0,8,0,0" Visibility="Collapsed">
                     <Button x:Name="CopyTranslationButton" Content="复制译文" Style="{StaticResource GhostButton}" Click="CopyTranslation_Click" />
                     <Button x:Name="RetryButton" Content="重试" Visibility="Collapsed" Style="{StaticResource GhostButton}" Click="Retry_Click" />
+                    <Button x:Name="SourceLanguageButton" Content="选择原文语言" Visibility="Collapsed" Style="{StaticResource GhostButton}" Click="SourceLanguage_Click" />
                     <Button x:Name="AdjustTranslationButton" Content="调整翻译" Style="{StaticResource GhostButton}"
                             HorizontalAlignment="Left" Visibility="Collapsed" Margin="6,0,0,0" Click="AdjustTranslation_Click" />
                     <Button Content="更多" Style="{StaticResource GhostButton}" Margin="6,0,0,0" Click="MoreResult_Click">

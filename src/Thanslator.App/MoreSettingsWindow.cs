@@ -74,6 +74,15 @@ public sealed partial class MoreSettingsWindow : Window
             _view.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new { type = "translation-selection", state }));
     }
 
+    internal void PublishKnowledgeSelection(string active, string lastPreset, long revision)
+    {
+        if (_closing.IsCancellationRequested || _view.CoreWebView2 is null) return;
+        _view.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new
+        {
+            type = "knowledge-selection", active, lastPreset, revision
+        }));
+    }
+
     private async Task InitializeAsync()
     {
         try
@@ -264,7 +273,10 @@ public sealed partial class MoreSettingsWindow : Window
                 var models = _settings.TranslationMode == SentenceTranslationMode.LocalMt
                     ? await TranslationSelection.LoadModelsAsync(_store, _settings, token) : [];
                 var languageDraft = TranslationSelection.ChangeLanguages(_settings, models,
-                    MoreSettingsKnowledge.Text(data, "source"), MoreSettingsKnowledge.Text(data, "target"));
+                    MoreSettingsKnowledge.Text(data, "source"), MoreSettingsKnowledge.Text(data, "target"),
+                    data["autoDirection"]?.GetValue<bool>() == true,
+                    data["autoLanguages"] is JsonArray languages
+                        ? languages.Select(value => value?.GetValue<string>() ?? "").ToArray() : null);
                 await _saveModels(languageDraft, null);
                 return await ModelStateAsync(token);
             case "download-languages": return await DownloadLanguagesAsync(data, token);
@@ -342,11 +354,14 @@ public sealed partial class MoreSettingsWindow : Window
             item["fileAvailable"]=path.Length>0&&Directory.Exists(path);
             item["canDeleteFiles"]=CanDeleteFiles(item,models);
         }
+        var currentOffline = models.FirstOrDefault(model => MoreSettingsKnowledge.Text(model, "kind") == "mt" && TranslationSelection.IsCurrent(model, _settings));
+        var autoCodes = currentOffline is null ? [] : TranslationSelection.DetectableLanguages(TranslationSelection.OfflineLanguages(currentOffline));
         var array = new JsonArray(models.Select(value => (JsonNode)value.DeepClone()).ToArray());
         var root = FullDownloadPath(DownloadDirectory());
         return new JsonObject {
             ["pendingImport"] = _pendingModelImport is { } pending ? new JsonObject { ["kind"] = pending.Kind, ["name"] = Path.GetFileName(pending.File), ["error"] = pending.Error, ["canRepair"] = pending.CanRepair } : null,
             ["configs"] = array, ["mode"] = _settings.TranslationMode switch { SentenceTranslationMode.LlmLocal => "llm", SentenceTranslationMode.LlmApi => "api", _ => "mt" },
+            ["activeTranslationId"] = models.FirstOrDefault(model => TranslationSelection.IsCurrent(model, _settings))?["id"]?.DeepClone(),
             ["currentMtPath"] = _settings.LocalMtEnabled ? _settings.LocalMtModelPath ?? AppPaths.DefaultModelDirectory : "",
             ["currentApi"] = _settings.LlmApi.Model, ["currentLocal"] = _settings.LlmLocal.Model,
             ["ocrPath"] = _settings.OcrComponentPath ?? OcrHostClient.DefaultDirectory,
@@ -358,8 +373,15 @@ public sealed partial class MoreSettingsWindow : Window
             ["ocrHostReady"] = File.Exists(Path.Combine(OcrHostClient.DefaultDirectory, "Jianyi.OcrHost.exe")),
             ["mtHostReady"] = File.Exists(LocalMtOptions.DefaultHostPath()),
             ["bundledOcr"] = OcrHostClient.IsConfigured(OcrHostClient.DefaultDirectory),
+            ["basicOcr"] = BasicOcr.IsAvailable,
             ["apiAddress"] = _settings.LlmApi.Address, ["localAddress"] = _settings.LlmLocal.Address,
             ["source"] = _settings.SourceLang, ["target"] = _settings.TargetLang,
+            ["autoDirection"] = _settings.LocalMtEnabled && _settings.LocalMtAutoDirection,
+            ["autoLanguages"] = new JsonArray(autoCodes.Select(code => (JsonNode)new JsonObject
+            {
+                ["code"] = code, ["label"] = TranslationLanguages.Label(code),
+                ["enabled"] = !_settings.LocalMtExcludedLanguages.Contains(code)
+            }).ToArray()),
             ["downloadDirectory"] = root, ["currentManagedRoot"] = _settings.ManagedLlmStorageRoot,
             ["runtimeInstalled"] = DownloadRuntimePath(root) is not null
         };
@@ -465,7 +487,7 @@ public sealed partial class MoreSettingsWindow : Window
         foreach (var config in models)
         {
             var kind = MoreSettingsKnowledge.Text(config, "kind");
-            if (kind == "mt" && (draft.LocalMtModelPath ?? AppPaths.DefaultModelDirectory) == MoreSettingsKnowledge.Text(config, "path")) { draft.LocalMtEnabled = false; draft.LocalMtModelPath = null; }
+            if (kind == "mt" && (draft.LocalMtModelPath ?? AppPaths.DefaultModelDirectory) == MoreSettingsKnowledge.Text(config, "path")) { draft.LocalMtEnabled = draft.LocalMtAutoDirection = false; draft.LocalMtModelPath = null; }
             if (kind == "ocr" && draft.OcrComponentPath == MoreSettingsKnowledge.Text(config, "path")) draft.OcrComponentPath = null;
             if (kind == "llm" && draft.LlmLocal.Model == MoreSettingsKnowledge.Text(config, "model") && draft.LlmLocal.Address == MoreSettingsKnowledge.Text(config, "address")) { draft.LlmLocal = new("http://127.0.0.1:11434/v1", ""); draft.ManagedLlmStorageRoot = null; }
             if (kind == "api" && draft.LlmApi.Model == MoreSettingsKnowledge.Text(config, "model") && draft.LlmApi.Address == MoreSettingsKnowledge.Text(config, "address")) draft.LlmApi = new("", "");

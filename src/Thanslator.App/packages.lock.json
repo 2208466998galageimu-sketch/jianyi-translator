@@ -26,6 +26,11 @@
           "SQLitePCLRaw.core": "2.1.13"
         }
       },
+      "NTextCat": {
+        "type": "Transitive",
+        "resolved": "0.3.65",
+        "contentHash": "Yc2mJwJJPf5rEmzadOPFWmsejuHbCIqKwmarrwibNT6MhySs3COKZ1dEL7Z+UzsiQ7pO2RWhpvatilxB+l4DaQ=="
+      },
       "SQLitePCLRaw.bundle_e_sqlite3": {
         "type": "Transitive",
         "resolved": "2.1.13",
@@ -53,9 +58,15 @@
           "SQLitePCLRaw.core": "2.1.13"
         }
       },
+      "Tesseract": {
+        "type": "Transitive",
+        "resolved": "5.2.0",
+        "contentHash": "YB7feJlrTWSXtK8+WaCcseGSPK/1r2d2FWeKGyndlrPwYClrzTlCoHD4/oQEUjKafmpkWlhTZZ7pxiRJYZgj6w=="
+      },
       "thanslator.capture": {
         "type": "Project",
         "dependencies": {
+          "Tesseract": "[5.2.0, )",
           "Thanslator.Core": "[1.0.0, )"
         }
       },
@@ -79,6 +90,7 @@
       "thanslator.translation": {
         "type": "Project",
         "dependencies": {
+          "NTextCat": "[0.3.65, )",
           "Thanslator.Core": "[1.0.0, )",
           "Thanslator.Dictionary": "[1.0.0, )"
         }

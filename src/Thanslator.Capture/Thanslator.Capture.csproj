@@ -2,6 +2,10 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Thanslator.Core\Thanslator.Core.csproj" />
+    <PackageReference Include="Tesseract" Version="5.2.0" />
+    <InternalsVisibleTo Include="Thanslator.Tests" />
+    <Content Include="../../assets/ocr-basic/*.traineddata" Link="OcrBasic/%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
   <PropertyGroup>

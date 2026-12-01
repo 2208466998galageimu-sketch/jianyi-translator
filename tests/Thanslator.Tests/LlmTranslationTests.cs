@@ -9,6 +9,54 @@ namespace Thanslator.Tests;
 
 public sealed class LlmTranslationTests
 {
+    [Fact]
+    public async Task AutomaticSource_UsesDetectedLanguageForGlossaryBeforeTranslating()
+    {
+        const string text = "点群を登録します。";
+        var mode = SentenceTranslationMode.LlmLocal;
+        var settings = new LlmConnectionSettings("http://127.0.0.1:11434/v1", "test-model");
+        var libraries = new KnowledgeLibrary[]
+        {
+            new("ja", "日文术语", "", "ja", "zh-Hans", [new("cloud", "点群", "点云")]),
+            new("en", "英文术语", "", "en", "zh-Hans", [new("cloud", "点群", "错误词义")])
+        };
+        var calls = 0;
+        using var http = new HttpClient(new Handler(async (request, token) =>
+        {
+            using var json = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(token));
+            var messages = json.RootElement.GetProperty("messages");
+            using var body = JsonDocument.Parse(messages[1].GetProperty("content").GetString()!);
+            if (++calls == 1)
+            {
+                Assert.Contains("Identify the source language", messages[0].GetProperty("content").GetString());
+                Assert.False(body.RootElement.TryGetProperty("terminology", out _));
+                return Reply("""{"source_language":"ja-JP"}""");
+            }
+            var term = Assert.Single(body.RootElement.GetProperty("terminology").EnumerateArray());
+            Assert.Equal("点云", term.GetProperty("translation").GetString());
+            return Reply("配准点云。");
+        }));
+        var client = new LlmTranslationClient(http);
+        var source = await client.DetectSourceLanguageAsync(mode, settings, null, text, CancellationToken.None);
+        var terms = KnowledgeRules.Match(text, source, "zh-Hans", libraries).Hits;
+        var document = await client.TranslateDocumentAsync(mode, settings, null, text, source, "zh-Hans",
+            CancellationToken.None, terms);
+        Assert.Equal(2, calls);
+        Assert.Equal("ja", document.SourceLang);
+        Assert.Equal("配准点云。", document.Text);
+    }
+
+    [Fact]
+    public async Task AutomaticSource_AmbiguousTextAsksForLanguage()
+    {
+        using var http = new HttpClient(new Handler((_, _) => Task.FromResult(Reply("""{"source_language":"und"}"""))));
+        var client = new LlmTranslationClient(http);
+        var error = await Assert.ThrowsAsync<LlmSourceLanguageException>(() => client.DetectSourceLanguageAsync(
+            SentenceTranslationMode.LlmLocal, new("http://127.0.0.1:11434/v1", "test-model"), null, "11",
+            CancellationToken.None));
+        Assert.Contains("选择本次原文语言后重试", error.Message);
+    }
+
     [Theory]
     [InlineData(SentenceTranslationMode.LlmApi, "https://example.com", "https://example.com/v1/chat/completions")]
     [InlineData(SentenceTranslationMode.LlmApi, "https://example.com/v1/chat/completions/", "https://example.com/v1/chat/completions")]

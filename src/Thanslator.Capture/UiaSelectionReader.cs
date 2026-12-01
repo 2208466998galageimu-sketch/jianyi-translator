@@ -130,10 +130,7 @@ public sealed class UiaSelectionReader
                 token.ThrowIfCancellationRequested();
                 if (range.CompareEndpoints(TextPatternRangeEndpoint.Start, range, TextPatternRangeEndpoint.End) == 0) continue;
                 selected = true;
-                foreach (var rect in range.GetBoundingRectangles())
-                    if (rect.Width > 0 && rect.Height > 0 && double.IsFinite(rect.Left) && double.IsFinite(rect.Top) &&
-                        double.IsFinite(rect.Width) && double.IsFinite(rect.Height))
-                        rects.Add(new RectD(rect.Left, rect.Top, rect.Width, rect.Height));
+                rects.AddRange(SelectionRectangles(range));
                 try
                 {
                     var value = range.GetText(-1);
@@ -143,10 +140,20 @@ public sealed class UiaSelectionReader
                 catch (System.Runtime.InteropServices.COMException) { }
             }
             if (!selected) return new CaptureResult(CaptureStatus.NoSelection);
+            if (nearCursor)
+            {
+                if (!NativeMethods.GetCursorPos(out var cursor))
+                    return new CaptureResult(CaptureStatus.Unsupported);
+                if (rects.Count == 0 && texts.Count > 0)
+                {
+                    var point = new System.Windows.Point(cursor.X, cursor.Y);
+                    if (element.Current.BoundingRectangle.Contains(point))
+                        rects.AddRange(SelectionRectanglesAtPoint(textPattern, ranges, point));
+                }
+                if (!rects.Any(rect => rect.Contains(cursor.X, cursor.Y, 8)))
+                    return new CaptureResult(CaptureStatus.Unsupported);
+            }
             var precise = rects.Count > 0;
-            if (nearCursor && (!NativeMethods.GetCursorPos(out var point) ||
-                !rects.Any(rect => rect.Contains(point.X, point.Y, 8))))
-                return new CaptureResult(CaptureStatus.Unsupported);
             if (!precise && NativeMethods.GetCursorPos(out var anchor)) rects.Add(new RectD(anchor.X, anchor.Y, 1, 1));
             var text = string.Join(Environment.NewLine, texts).Trim();
             var snapshot = new SelectionSnapshot(text, rects, hwnd, ProcessName(hwnd),
@@ -160,6 +167,33 @@ public sealed class UiaSelectionReader
             Diagnostic?.Invoke($"uia read exception {ex.GetType().Name}");
             return new CaptureResult(CaptureStatus.Unsupported);
         }
+    }
+
+    private static IEnumerable<RectD> SelectionRectangles(TextPatternRange range)
+    {
+        System.Windows.Rect[]? boxes;
+        try { boxes = range.GetBoundingRectangles(); }
+        catch (InvalidOperationException) { return []; }
+        catch (System.Runtime.InteropServices.COMException) { return []; }
+        return (boxes ?? []).Where(rect => rect.Width > 0 && rect.Height > 0 &&
+            double.IsFinite(rect.Left) && double.IsFinite(rect.Top) &&
+            double.IsFinite(rect.Width) && double.IsFinite(rect.Height))
+            .Select(rect => new RectD(rect.Left, rect.Top, rect.Width, rect.Height));
+    }
+
+    private static IEnumerable<RectD> SelectionRectanglesAtPoint(TextPattern pattern, TextPatternRange[] selection,
+        System.Windows.Point point)
+    {
+        var hit = pattern.RangeFromPoint(point);
+        if (hit is null) return [];
+        hit.ExpandToEnclosingUnit(TextUnit.Character);
+        var start = TextPatternRangeEndpoint.Start;
+        var end = TextPatternRangeEndpoint.End;
+        if (hit.CompareEndpoints(start, hit, end) >= 0 ||
+            !selection.Any(range => hit.CompareEndpoints(start, range, start) >= 0 &&
+                hit.CompareEndpoints(end, range, end) <= 0))
+            return [];
+        return SelectionRectangles(hit).Where(rect => rect.Contains(point.X, point.Y));
     }
 
     private static bool BelongsToRoot(AutomationElement? element, AutomationElement root)

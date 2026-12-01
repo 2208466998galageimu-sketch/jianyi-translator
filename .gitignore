@@ -63,3 +63,6 @@ docs/superpowers/
 *.bin
 *.spm
 *.model
+
+# Downloaded OCR test model files
+/assets/ocr-basic/

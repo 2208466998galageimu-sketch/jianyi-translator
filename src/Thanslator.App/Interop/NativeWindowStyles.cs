@@ -18,10 +18,12 @@ internal static class NativeWindowStyles
 
     private static readonly nint HwndTopmost = new(-1);
 
-    public static void ApplyOverlayStyles(nint hwnd, bool clickThrough, bool show = true)
+    public static void ApplyOverlayStyles(nint hwnd, bool clickThrough, bool show = true, bool allowActivation = false)
     {
         var style = GetWindowLongPtr(hwnd, GwlExStyle).ToInt64();
-        style |= WsExTopmost | WsExToolWindow | WsExNoActivate;
+        style |= WsExTopmost | WsExToolWindow;
+        if (allowActivation) style &= ~WsExNoActivate;
+        else style |= WsExNoActivate;
         if (clickThrough)
         {
             style |= WsExTransparent;

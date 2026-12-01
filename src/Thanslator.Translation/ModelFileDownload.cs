@@ -44,8 +44,20 @@ public static class ModelFileDownload
             throw new IOException("下载位置空间不足，请释放空间或更换下载位置。");
     }
 
-    public static async Task EnsureAsync(HttpClient http, string root, ModelArtifact file,
+    public static async Task EnsurePackageAsync(HttpClient http, string root, IReadOnlyList<ModelArtifact> files,
         IProgress<string>? progress, CancellationToken token)
+    {
+        var total = files.Sum(file => file.Size);
+        long completed = 0;
+        foreach (var file in files)
+        {
+            await EnsureAsync(http, root, file, progress, token, (completed, total));
+            completed += file.Size;
+        }
+    }
+
+    public static async Task EnsureAsync(HttpClient http, string root, ModelArtifact file,
+        IProgress<string>? progress, CancellationToken token, (long Completed, long Total)? package = null)
     {
         if (!Uri.TryCreate(file.Url, UriKind.Absolute, out var url) || url.Scheme != "https" ||
             file.Size <= 0 || file.Size > 4L * 1024 * 1024 * 1024 || file.Sha256.Length != 64 || !file.Sha256.All(Uri.IsHexDigit))
@@ -63,7 +75,12 @@ public static class ModelFileDownload
             if (File.Exists(target))
             {
                 _ = ExistingBytes(target, file.Size);
-                if (await MatchesAsync(target, file, token)) return;
+                if (package is not null) progress?.Report($"正在校验缓存 · {file.Path}");
+                if (await MatchesAsync(target, file, token))
+                {
+                    if (package is not null) ReportBytes(progress, file, file.Size, package);
+                    return;
+                }
                 throw new InvalidDataException("已有模型文件校验失败，请更换下载位置或移除损坏文件后重试。");
             }
 
@@ -72,7 +89,7 @@ public static class ModelFileDownload
             {
                 RequireSpace(root, file.Size - offset);
                 if (offset < file.Size)
-                    await ReceiveAsync(http, url, file, partial, offset, progress, token);
+                    await ReceiveAsync(http, url, file, partial, offset, progress, token, package);
             }
             catch (Exception ex) when (IsRetryable(ex, token))
             {
@@ -95,6 +112,7 @@ public static class ModelFileDownload
             }
             token.ThrowIfCancellationRequested();
             File.Move(partial, target);
+            if (package is not null) ReportBytes(progress, file, file.Size, package);
             return;
         }
     }
@@ -116,8 +134,9 @@ public static class ModelFileDownload
              or HttpStatusCode.TooManyRequests || http.StatusCode is { } status && (int)status >= 500));
 
     private static async Task ReceiveAsync(HttpClient http, Uri url, ModelArtifact file, string partial, long offset,
-        IProgress<string>? progress, CancellationToken token)
+        IProgress<string>? progress, CancellationToken token, (long Completed, long Total)? package)
     {
+        if (package is not null) ReportBytes(progress, file, offset, package);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(IdleTimeout);
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
@@ -160,13 +179,22 @@ public static class ModelFileDownload
             if (total > file.Size) throw new InvalidDataException("下载文件大于清单声明的大小。");
             if (alreadySaved == count) continue;
             await output.WriteAsync(buffer.AsMemory(alreadySaved, count - alreadySaved), token);
-            if (Environment.TickCount64 - reported > 400)
+            if ((package is null || total < file.Size) && Environment.TickCount64 - reported > 400)
             {
                 reported = Environment.TickCount64;
-                progress?.Report($"{file.Path} · {total * 100 / file.Size}% · {total / 1048576.0:F1}/{file.Size / 1048576.0:F1} MiB");
+                ReportBytes(progress, file, total, package);
             }
         }
         if (total != file.Size) throw new EndOfStreamException("下载中断，将从已下载位置继续。");
+    }
+
+    private static void ReportBytes(IProgress<string>? progress, ModelArtifact file, long received,
+        (long Completed, long Total)? package)
+    {
+        var size = package?.Total ?? file.Size;
+        var total = received + (package?.Completed ?? 0);
+        var label = package is null ? file.Path : "整包下载";
+        progress?.Report($"{label} · {total * 100 / size}% · {total / 1048576.0:F1}/{size / 1048576.0:F1} MiB");
     }
 
     private static async Task<bool> MatchesAsync(string path, ModelArtifact file, CancellationToken token)

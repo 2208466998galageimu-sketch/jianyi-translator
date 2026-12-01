@@ -147,45 +147,6 @@
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
                     <StackPanel Grid.Row="3" Margin="0,6,0,0">
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <Button x:Name="TranslationLanguageButton" Margin="0,0,3,0" Padding="6,0"
-                                    Style="{StaticResource GhostButton}" FontSize="11" Click="TranslationLanguage_Click">
-                                <DockPanel>
-                                    <TextBlock DockPanel.Dock="Right" Text="▾" Margin="4,0,0,0" />
-                                    <TextBlock x:Name="TranslationLanguageLabel" Text="翻译语言" TextTrimming="CharacterEllipsis" />
-                                </DockPanel>
-                            </Button>
-                            <Button x:Name="TranslationEngineButton" Grid.Column="1" Margin="3,0,0,0" Padding="6,0"
-                                    Style="{StaticResource GhostButton}" FontSize="11" Click="TranslationEngine_Click">
-                                <DockPanel>
-                                    <TextBlock DockPanel.Dock="Right" Text="▾" Margin="4,0,0,0" />
-                                    <TextBlock x:Name="TranslationEngineLabel" Text="翻译引擎" TextTrimming="CharacterEllipsis" />
-                                </DockPanel>
-                            </Button>
-                            <Popup x:Name="TranslationLanguagePopup" PlacementTarget="{Binding ElementName=TranslationLanguageButton}"
-                                   Placement="Bottom" StaysOpen="False" AllowsTransparency="True">
-                                <Border Background="#1F2028" BorderBrush="{StaticResource PopperBorderBrush}" BorderThickness="1"
-                                        CornerRadius="8" Padding="12" Width="248" PreviewKeyDown="TranslationLanguage_KeyDown">
-                                    <StackPanel>
-                                        <TextBlock Text="原文语言" Foreground="{StaticResource TextPrimaryBrush}" />
-                                        <ComboBox x:Name="TranslationSourcePicker" Margin="0,4,0,8" MinHeight="26"
-                                                  AutomationProperties.Name="原文语言" DisplayMemberPath="Name" SelectedValuePath="Code"
-                                                  SelectionChanged="TranslationSource_Changed" />
-                                        <TextBlock Text="译文语言" Foreground="{StaticResource TextPrimaryBrush}" />
-                                        <ComboBox x:Name="TranslationTargetPicker" Margin="0,4,0,8" MinHeight="26"
-                                                  AutomationProperties.Name="译文语言" DisplayMemberPath="Name" SelectedValuePath="Code" />
-                                        <TextBlock x:Name="TranslationLanguageFeedback" TextWrapping="Wrap"
-                                                   Foreground="{StaticResource TextPrimaryBrush}" Visibility="Collapsed" />
-                                        <Button x:Name="TranslationLanguageApply" Content="应用" Style="{StaticResource PrimaryButton}"
-                                                Margin="0,8,0,0" Click="ApplyTranslationLanguage_Click" />
-                                    </StackPanel>
-                                </Border>
-                            </Popup>
-                        </Grid>
                         <ComboBox x:Name="KnowledgeComboPicker" Visibility="Collapsed" Margin="0,5,0,0" FontSize="11" SelectionChanged="KnowledgeCombo_Changed"
                                   AutomationProperties.Name="当前知识库组合" />
                     </StackPanel>
@@ -306,9 +267,12 @@
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <Button Grid.Column="1" Margin="5,3,0,0" FontSize="10"
-                            Content="框选翻译" Style="{StaticResource GhostButton}"
-                            Click="RegionOcrButton_Click" />
+                    <StackPanel Grid.Column="1" Orientation="Horizontal">
+                        <Button Margin="5,3,0,0" FontSize="10" Content="输入翻译"
+                                Style="{StaticResource GhostButton}" Click="InputTranslationButton_Click" />
+                        <Button Margin="5,3,0,0" FontSize="10" Content="框选翻译"
+                                Style="{StaticResource GhostButton}" Click="RegionOcrButton_Click" />
+                    </StackPanel>
                     <Border Grid.ColumnSpan="2" Height="1" Background="{StaticResource DividerBrush}" VerticalAlignment="Top" />
                     <TextBlock x:Name="StatusText"
                                Margin="0,3,0,0"

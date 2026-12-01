@@ -46,6 +46,8 @@ public sealed class AppSettings
     public int PanelAutoCloseMs { get; set; }
     public string SourceLang { get; set; } = "auto";
     public string TargetLang { get; set; } = "zh-Hans";
+    public bool LocalMtAutoDirection { get; set; }
+    public string[] LocalMtExcludedLanguages { get; set; } = [];
     public bool OfflineMode { get; set; }
     public SentenceTranslationMode TranslationMode { get; set; }
     public LlmConnectionSettings LlmApi { get; set; } = new("", "");

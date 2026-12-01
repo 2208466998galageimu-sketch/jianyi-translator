@@ -28,6 +28,23 @@ jobs:
           cache-dependency-path: '**/packages.lock.json'
       - name: Restore locked dependencies
         run: dotnet restore Thanslator.slnx --locked-mode
+      - name: Prepare verified basic OCR test models
+        shell: pwsh
+        run: |
+          $source = 'https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/4.1.0'
+          $directory = 'assets/ocr-basic'
+          $checksums = @{
+            'eng.traineddata' = '7D4322BD2A7749724879683FC3912CB542F19906C83BCC1A52132556427170B2'
+            'chi_sim.traineddata' = 'A5FCB6F0DB1E1D6D8522F39DB4E848F05984669172E584E8D76B6B3141E1F730'
+          }
+          New-Item -ItemType Directory -Path $directory -Force | Out-Null
+          foreach ($file in $checksums.Keys) {
+            $path = Join-Path $directory $file
+            Invoke-WebRequest -Uri "$source/$file" -OutFile $path
+            if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $checksums[$file]) {
+              throw "OCR model checksum mismatch: $file"
+            }
+          }
       - name: Build managed projects
         run: dotnet build Thanslator.slnx -c Release --no-restore -warnaserror
       - name: Test without an interactive desktop

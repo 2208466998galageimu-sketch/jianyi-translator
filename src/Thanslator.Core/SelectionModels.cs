@@ -6,7 +6,8 @@ public enum SelectionCaptureMethod
     IAccessible2,
     Clipboard,
     Hotkey,
-    Ocr
+    Ocr,
+    Input
 }
 
 /// <summary>Screen-space rectangle in physical pixels.</summary>
@@ -40,6 +41,11 @@ public sealed record SelectionSnapshot(
     bool IsManualOcr = false,
     string? OcrTranslationText = null)
 {
+    public string? SourceLanguageOverride { get; init; }
+    public bool RetainedForRetry { get; init; }
+    public bool UseModelTranslation { get; init; }
+    public bool IsControlAnchored => IsManualOcr || Method == SelectionCaptureMethod.Input || RetainedForRetry;
+
     /// <summary>按真实行矩形命中，避免多行包围盒把行间空白也当选区。</summary>
     public bool ContainsPoint(double x, double y, double slop = 0) =>
         LineRects.Any(rect => rect.Contains(x, y, slop));

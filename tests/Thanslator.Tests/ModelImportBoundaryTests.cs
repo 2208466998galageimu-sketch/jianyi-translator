@@ -67,6 +67,37 @@ public sealed class ModelImportBoundaryTests : IDisposable
     }
 
     [Fact]
+    public async Task PackageProgressIncludesVerifiedFilesAndResumedBytes()
+    {
+        byte[] bytes = [1, 2, 3, 4];
+        var sha = Convert.ToHexString(SHA256.HashData(bytes));
+        var first = new ModelArtifact("first.bin", "https://models.example/first", 4, sha);
+        var second = new ModelArtifact("second.bin", "https://models.example/second", 4, sha);
+        await File.WriteAllBytesAsync(Path.Combine(_root, first.Path), bytes);
+        await File.WriteAllBytesAsync(Path.Combine(_root, second.Path + ".download"), bytes[..2]);
+        using var http = new HttpClient(new Handler(request =>
+        {
+            Assert.Equal("/second", request.RequestUri!.AbsolutePath);
+            Assert.Equal(2, request.Headers.Range!.Ranges.Single().From);
+            var response = new HttpResponseMessage(HttpStatusCode.PartialContent)
+            { Content = new ByteArrayContent(bytes[2..]) };
+            response.Content.Headers.ContentRange = new ContentRangeHeaderValue(2, 3, 4);
+            return response;
+        }));
+        var levels = new List<int>();
+        var progress = new InlineProgress(message =>
+        {
+            if (message.StartsWith("整包下载 · "))
+                levels.Add(int.Parse(message.Split('·')[1].Trim().TrimEnd('%')));
+        });
+
+        await ModelFileDownload.EnsurePackageAsync(http, _root, [first, second], progress, default);
+
+        Assert.Equal(new[] { 50, 75, 100 }, levels);
+        Assert.Equal(bytes, await File.ReadAllBytesAsync(Path.Combine(_root, second.Path)));
+    }
+
+    [Fact]
     public async Task CorruptDownloadNeverBecomesActiveModel()
     {
         using var http=new HttpClient(new Handler(_=>new(HttpStatusCode.OK) { Content=new ByteArrayContent([1,2,3]) }));

@@ -30,6 +30,10 @@ public partial class App : System.Windows.Application
     private DictionaryService? _dictionary;
     private LiteralGlosser? _glosser;
     private LocalMtProvider? _localMt;
+    private readonly SemaphoreSlim _localMtSwitch = new(1, 1);
+    private bool UsesLocalAutoDirection => !_settings.LiteralMode &&
+        _settings.TranslationMode == SentenceTranslationMode.LocalMt && _settings.LocalMtEnabled &&
+        _settings.LocalMtAutoDirection;
     private readonly System.Net.Http.HttpClient _llmApiHttp = LlmTranslationClient.CreateHttpClient(local: false);
     private readonly System.Net.Http.HttpClient _llmLocalHttp = LlmTranslationClient.CreateHttpClient(local: true);
     private MouseHook? _mouseHook;
@@ -145,14 +149,16 @@ public partial class App : System.Windows.Application
             _localMt = CreateLocalMtProvider();
             _overlay = new OverlayWindow();
             _overlay.Dismissed += OnOverlayDismissed;
-            _overlay.ModelSettingsRequested += (_, _) => OpenLocalMtSettings();
-            _overlay.RetryRequested += async snapshot =>
+            _overlay.ModelSettingsRequested += (snapshot, setup) =>
             {
-                if(!_settings.Enabled)return;
-                _ocrEditingSnapshot=snapshot;_hoverSnapshot=snapshot;
-                await LookupAndShowAsync(snapshot,++_lookupGeneration);
+                if (!_settings.Enabled) return;
+                HoldTranslationForRetry(snapshot);
+                OpenLocalMtSettings(setup);
             };
-            _overlay.ManualOcrAnchor = () => _popper?.GetScreenBounds();
+            _overlay.RetryRequested += async (snapshot, action) => await RetryTranslationAsync(snapshot, action);
+            _overlay.ControlAnchor = () => _popper?.GetScreenBounds();
+            _overlay.InputEdited += CancelLookup;
+            _overlay.InputSubmitted += async text => await TranslateInputAsync(text);
             _overlay.OcrEditing += snapshot => _ocrEditingSnapshot = snapshot;
             _overlay.OcrTextCorrected += async (snapshot, text) =>
             {
@@ -181,7 +187,7 @@ public partial class App : System.Windows.Application
                             NativeMethods.GetForegroundWindow() == hwnd)) CancelManualOcr();
                         return;
                     }
-                    if (_hoverSnapshot?.IsManualOcr == true && kind != 0x20) return;
+                    if (_hoverSnapshot?.IsControlAnchored == true && kind != 0x20) return;
                     if (!_settings.Enabled) return;
                     if (kind is 0x8005 or 0x8014)
                         Trace($"invalidation event=0x{kind:X} generation={_captureGeneration} capture={_captureCancellation is not null}");
@@ -203,7 +209,7 @@ public partial class App : System.Windows.Application
                 });
                 _invalidationMonitor.Wheel += () =>
                 {
-                    if (_hoverSnapshot?.IsManualOcr == true) return;
+                    if (_hoverSnapshot?.IsControlAnchored == true) return;
                     if (_overlay is { IsVisible: true, CurrentSurface: SurfaceMode.Panel } &&
                         NativeMethods.GetCursorPos(out var p) && _overlay.ContainsScreenPoint(p.X, p.Y)) return;
                     ResetHover(hideOverlay: true);
@@ -218,37 +224,48 @@ public partial class App : System.Windows.Application
             _popper.HiddenToTray += (_, _) =>
                 ShowToast("已隐藏到系统托盘：点击托盘图标，或再次运行简译即可恢复。");
             _popper.QuitRequested += (_, _) => Shutdown();
-            _popper.MoreSettingsRequested += (_, _) => OpenMoreSettings();
+            _popper.MoreSettingsRequested += (_, _) => OpenMoreSettings("translation");
             _popper.OcrSettingsRequested += (_, _) => OpenMoreSettings("models/ocr");
             _popper.LocalMtSettingsRequested += (_, _) => OpenLocalMtSettings();
-            _popper.LoadTranslationModels = LoadQuickTranslationModelsAsync;
-            _popper.SelectTranslationEngine = id => ApplyQuickTranslationAsync(async models =>
-            {
-                var model = models.FirstOrDefault(row => MoreSettingsKnowledge.Text(row, "id") == id)
-                    ?? throw new ArgumentException("该配置已移除，请重新选择。");
-                return await TranslationSelection.ActivateAsync(model, _settings, CancellationToken.None);
-            });
-            _popper.SelectTranslationLanguages = (source, target) => ApplyQuickTranslationAsync(models =>
-                Task.FromResult(TranslationSelection.ChangeLanguages(_settings, models, source, target)));
             _popper.KnowledgeComboChanged += async id =>
             {
+                if (!await _settingsOperation.WaitAsync(0))
+                {
+                    await RefreshTranslationContextAsync();
+                    ShowToast("请等待当前设置操作完成。");
+                    return;
+                }
                 try
                 {
-                    var state=await _moreSettingsRepository.LoadAsync([]);
-                    if(id.Length>0&&!state.Document["presets"]!.AsArray().Any(row=>MoreSettingsKnowledge.Text(row,"id")==id&&!MoreSettingsKnowledge.Deleted(row!)))return;
-                    state.Document["active"]=id;await _moreSettingsRepository.SaveAsync(state.Document,state.Revision);
-                    ResetHover(hideOverlay:true);await RefreshTranslationContextAsync();
+                    var state = await _moreSettingsRepository.LoadAsync([]);
+                    var active = MoreSettingsKnowledge.Text(state.Document, "active");
+                    if (id == active) return;
+                    if (id.Length > 0 && !state.Document["presets"]!.AsArray()
+                        .Any(row => row is not null && !MoreSettingsKnowledge.Deleted(row) && MoreSettingsKnowledge.Text(row, "id") == id))
+                        throw new ArgumentException("此组合已不可用。");
+                    state.Document["lastPreset"] = id.Length > 0 ? id : active;
+                    state.Document["active"] = id;
+                    var revision = await _moreSettingsRepository.SaveAsync(state.Document, state.Revision);
+                    _moreSettingsWindow?.PublishKnowledgeSelection(id, MoreSettingsKnowledge.Text(state.Document, "lastPreset"), revision);
+                    ResetHover(hideOverlay: true);
+                    await RefreshTranslationContextAsync();
                 }
-                catch{ShowToast("组合切换失败，请重新选择。");await RefreshTranslationContextAsync();}
+                catch
+                {
+                    ShowToast("组合切换失败，请重新选择。");
+                    await RefreshTranslationContextAsync();
+                }
+                finally { _settingsOperation.Release(); }
             };
             _popper.RegionOcrRequested += (_, _) => BeginManualOcr();
+            _popper.InputTranslationRequested += (_, _) => BeginInputTranslation();
             _popper.IsVisibleChanged += (_, _) =>
             {
-                if (!_popper.IsVisible && _manualOcrCancellation is null && _overlay.IsManualOcrVisible)
+                if (!_popper.IsVisible && _manualOcrCancellation is null && _overlay.IsControlAnchoredVisible)
                     ResetHover(hideOverlay: true);
             };
-            _popper.LocationChanged += (_, _) => _overlay.RepositionManualOcr();
-            _popper.SizeChanged += (_, _) => _overlay.RepositionManualOcr();
+            _popper.LocationChanged += (_, _) => _overlay.RepositionControlResult();
+            _popper.SizeChanged += (_, _) => _overlay.RepositionControlResult();
             var initialForeground = NativeMethods.GetForegroundWindow();
             if (initialForeground != 0 && !IsOwnWindow(initialForeground)) _lastExternalWindow = initialForeground;
             _popper.Show();
@@ -274,7 +291,7 @@ public partial class App : System.Windows.Application
             }
             else
             {
-                readyStatus = "本地词典未安装；请先放入 dict-en-zh.sqlite";
+                readyStatus = "选中文本后悬停 · 基础英中词典";
             }
 
             _popper.SetStatus(readyStatus);
@@ -307,12 +324,12 @@ public partial class App : System.Windows.Application
         _hideTimer.Tick += OnHideTick;
     }
 
-    private Task<KnowledgeMatches> MatchKnowledgeAsync(string text, CancellationToken token) =>
-        _moreSettingsRepository!.MatchAsync(text, _settings.SourceLang, _settings.TargetLang, _settings.KnowledgeLibraryIds, token, _knowledgeSession + ":" + _lookupGeneration);
+    private Task<KnowledgeMatches> MatchKnowledgeAsync(string text, string source, string target, CancellationToken token) =>
+        _moreSettingsRepository!.MatchAsync(text, source, target, _settings.KnowledgeLibraryIds, token, _knowledgeSession + ":" + _lookupGeneration);
 
     private async void OpenMoreSettings(string page = "knowledge")
     {
-        if (_overlay?.IsManualOcrVisible != true) ResetHover(hideOverlay: true);
+        if (_overlay?.IsControlAnchoredVisible != true) ResetHover(hideOverlay: true);
         if (_moreSettingsWindow is not null)
         {
             _moreSettingsWindow.Activate();
@@ -323,17 +340,6 @@ public partial class App : System.Windows.Application
             async () => { ResetHover(hideOverlay: true); await RefreshTranslationContextAsync(); }, CommitDataChangeAsync, page, _settingsOperation);
         _moreSettingsWindow.Closed += (_, _) => _moreSettingsWindow = null;
         _moreSettingsWindow.Show();
-    }
-
-    private async Task<List<JsonObject>> LoadQuickTranslationModelsAsync()
-    {
-        if (!await _settingsOperation.WaitAsync(0))
-            throw new ArgumentException("请等待更多设置中的操作完成。");
-        try
-        {
-            return await TranslationSelection.LoadModelsAsync(_moreSettingsRepository!, _settings, CancellationToken.None);
-        }
-        finally { _settingsOperation.Release(); }
     }
 
     private async Task ApplyQuickTranslationAsync(Func<List<JsonObject>, Task<AppSettings>> prepare)
@@ -485,7 +491,10 @@ public partial class App : System.Windows.Application
             return;
         }
 
-        if (_hoverSnapshot?.IsManualOcr == true &&
+        if (_hoverSnapshot is { RetainedForRetry: true, IsManualOcr: false, Method: not SelectionCaptureMethod.Input } &&
+            _moreSettingsWindow is null && e.Kind == MouseHookEventKind.LeftDown && !IsOverOwnUi(e.X, e.Y))
+            ResetHover(hideOverlay: true);
+        if (_hoverSnapshot?.IsControlAnchored == true &&
             e.Kind is not (MouseHookEventKind.Escape or MouseHookEventKind.Unavailable)) return;
         switch (e.Kind)
         {
@@ -515,6 +524,32 @@ public partial class App : System.Windows.Application
         }
     }
 
+    private void BeginInputTranslation()
+    {
+        if (_overlay is null || _popper is null || _manualOcrCancellation is not null) return;
+        if (!_settings.Enabled)
+        {
+            _popper.SetStatus("请先开启简译");
+            return;
+        }
+        if (!_overlay.IsInputVisible)
+        {
+            ResetHover(hideOverlay: true);
+            _hoverSnapshot = new SelectionSnapshot("", [], 0, "", SelectionCaptureMethod.Input, Environment.TickCount64);
+        }
+        _overlay.OpenInput(_hoverSnapshot!);
+    }
+
+    private Task TranslateInputAsync(string text)
+    {
+        if (!_settings.Enabled || _hoverSnapshot is not { Method: SelectionCaptureMethod.Input } current ||
+            (_lookupCancellation is { IsCancellationRequested: false } && current.Text == text))
+            return Task.CompletedTask;
+        var submitted = current with { Text = text, SourceLanguageOverride = null, UseModelTranslation = false };
+        _hoverSnapshot = submitted;
+        return LookupAndShowAsync(submitted, ++_lookupGeneration);
+    }
+
     private void BeginManualOcr()
     {
         if (_popper is null) return;
@@ -529,7 +564,7 @@ public partial class App : System.Windows.Application
             return;
         }
         var component = _settings.OcrComponentPath ?? OcrHostClient.DefaultDirectory;
-        if (!OcrHostClient.IsConfigured(component))
+        if (!ScreenOcrCapture.IsAvailable(component))
         {
             OpenMoreSettings("models/ocr");
             return;
@@ -685,7 +720,7 @@ public partial class App : System.Windows.Application
 
     private async Task CaptureSelectionAfterMouseUpAsync(bool dragged)
     {
-        if (_hoverSnapshot?.IsManualOcr == true) return;
+        if (_hoverSnapshot?.IsControlAnchored == true) return;
         var generation = ++_captureGeneration;
         var hwnd = NativeMethods.GetForegroundWindow();
         if (hwnd == 0 || IsOwnWindow(hwnd)) return;
@@ -803,7 +838,7 @@ public partial class App : System.Windows.Application
             if (_lastManualOcrHintAtMs is not { } last || now - last >= 8000)
             {
                 _lastManualOcrHintAtMs = now;
-                ShowToast("未能读取选区，可尝试框选翻译");
+                ShowToast("未能读取选区，可尝试输入或框选翻译");
             }
             return;
         }
@@ -840,7 +875,7 @@ public partial class App : System.Windows.Application
             return;
         }
 
-        if (_hoverSnapshot.IsManualOcr) return;
+        if (_hoverSnapshot.IsControlAnchored) return;
 
         var inside = _hoverSnapshot.ContainsPoint(x, y, 8);
         if (inside)
@@ -959,6 +994,45 @@ public partial class App : System.Windows.Application
         try
         {
             Trace($"lookup len={snapshot.Text.Length} gloss={ShouldGloss(snapshot)} kind={TextClassifier.Classify(snapshot.Text)} literal={_settings.LiteralMode} surface={_settings.SurfaceMode}");
+            var localSource = _settings.SourceLang;
+            var lookupTarget = _settings.TargetLang;
+            (string Source, string Target)? localDirection = null;
+            if (UsesLocalAutoDirection)
+            {
+                var models = await TranslationSelection.LoadModelsAsync(_moreSettingsRepository!, _settings, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (generation != _lookupGeneration || !IsLookupTargetCurrent(snapshot)) return;
+                var installed = models.FirstOrDefault(model => TranslationSelection.IsCurrent(model, _settings));
+                var choices = installed is null ? [] : OfflineLanguageDetection.SourceChoices(
+                    TranslationSelection.OfflineLanguages(installed), localSource, lookupTarget);
+                if (choices.Length == 0)
+                {
+                    ShowLocalMtNotReady(snapshot);
+                    return;
+                }
+                var recognized = snapshot.SourceLanguageOverride is null
+                    ? OfflineLanguageDetection.Detect(snapshot.OcrTranslationText ?? snapshot.Text) : null;
+                localDirection = OfflineLanguageDetection.Resolve(recognized, snapshot.SourceLanguageOverride,
+                    localSource, lookupTarget, choices, _settings.LocalMtExcludedLanguages);
+                if (localDirection is not { } direction)
+                {
+                    var error = DictionaryResult.NotFound(snapshot.Text, "请选择本次的原文语言。");
+                    _overlay?.ShowLookup(snapshot, error, _settings, "离线自动识别",
+                        chooseSourceLanguage: true, localSourceChoices: choices);
+                    SetLookupStatus(error);
+                    return;
+                }
+                (localSource, lookupTarget) = direction;
+            }
+
+            Task<bool> TranslateAsync(KnowledgeMatches? matches = null) =>
+                TryShowSentenceTranslationAsync(snapshot, generation, cancellationToken, matches, localDirection);
+            if (snapshot.UseModelTranslation && !_settings.LiteralMode)
+            {
+                if (!await TranslateAsync())
+                    ShowLocalMtNotReady(snapshot);
+                return;
+            }
             if (ShouldGloss(snapshot) && _glosser is not null)
             {
                 var literal = await _glosser.GlossAsync(snapshot.Text, _settings.TargetLang, cancellationToken);
@@ -982,35 +1056,44 @@ public partial class App : System.Windows.Application
             KnowledgeMatches? knowledge = null;
             if (!_settings.LiteralMode && _settings.TranslationMode != SentenceTranslationMode.LocalMt)
             {
-                knowledge = await MatchKnowledgeAsync(snapshot.OcrTranslationText ?? snapshot.Text, cancellationToken);
+                if (_settings.SourceLang == "auto")
+                {
+                    await TranslateAsync();
+                    return;
+                }
+                knowledge = await MatchKnowledgeAsync(snapshot.OcrTranslationText ?? snapshot.Text,
+                    _settings.SourceLang, _settings.TargetLang, cancellationToken);
                 cancellationToken.ThrowIfCancellationRequested();
                 if (generation != _lookupGeneration || !IsLookupTargetCurrent(snapshot)) return;
                 if (knowledge.Hits.Count > 0)
                 {
-                    await TryShowSentenceTranslationAsync(snapshot, generation, cancellationToken, knowledge);
+                    await TranslateAsync(knowledge);
                     return;
                 }
             }
 
-            if (!_settings.LiteralMode && (_settings.TargetLang != "zh-Hans" || _settings.SourceLang is not ("en" or "auto")))
+            if (!_settings.LiteralMode && (lookupTarget != "zh-Hans" || localSource is not ("en" or "auto")))
             {
-                if (await TryShowSentenceTranslationAsync(snapshot, generation, cancellationToken, knowledge)) return;
+                if (await TranslateAsync(knowledge)) return;
+                if (UsesLocalAutoDirection)
+                {
+                    ShowLocalMtNotReady(snapshot);
+                    return;
+                }
             }
             var kind = TextClassifier.Classify(snapshot.Text);
             if (!_settings.LiteralMode && kind is TextKind.Sentence or TextKind.Paragraph)
             {
-                if (await TryShowSentenceTranslationAsync(snapshot, generation, cancellationToken))
+                if (await TranslateAsync())
                 {
                     return;
                 }
 
-                var notReady = DictionaryResult.NotFound(snapshot.Text, LocalMtNotReadyMessage());
-                _overlay?.ShowLookup(snapshot, notReady, _settings, "本地 MT · OPUS-MT", openModelSettings: true);
-                SetLookupStatus(notReady);
+                ShowLocalMtNotReady(snapshot);
                 return;
             }
 
-            var result = await _dictionary.LookupAsync(snapshot.Text, _settings.TargetLang, cancellationToken);
+            var result = await _dictionary.LookupAsync(snapshot.Text, lookupTarget, cancellationToken);
             if (generation != _lookupGeneration ||
                 !IsLookupTargetCurrent(snapshot))
             {
@@ -1018,7 +1101,8 @@ public partial class App : System.Windows.Application
             }
 
             // 短语词典没命中时可按句子处理。
-            if (TextClassifier.ShouldFallbackToSentence(kind, snapshot.Text, result.Found, _settings.LiteralMode))
+            if (TextClassifier.ShouldFallbackToSentence(kind, snapshot.Text, result.Found, _settings.LiteralMode) ||
+                (snapshot.Method == SelectionCaptureMethod.Input && !_settings.LiteralMode && !result.Found))
             {
                 if (_settings.LiteralMode && _glosser is not null)
                 {
@@ -1040,18 +1124,18 @@ public partial class App : System.Windows.Application
                     return;
                 }
 
-                if (await TryShowSentenceTranslationAsync(snapshot, generation, cancellationToken))
+                if (await TranslateAsync())
                 {
                     return;
                 }
 
-                var notReady = DictionaryResult.NotFound(snapshot.Text, LocalMtNotReadyMessage());
-                _overlay?.ShowLookup(snapshot, notReady, _settings, "本地 MT · OPUS-MT", openModelSettings: true);
-                SetLookupStatus(notReady);
+                ShowLocalMtNotReady(snapshot);
                 return;
             }
 
-            _overlay?.ShowLookup(snapshot, result, _settings);
+            var retryAction = !result.Found && !_settings.LiteralMode && kind == TextKind.Word
+                ? TranslationRetry.TryWord : TranslationRetry.Retry;
+            _overlay?.ShowLookup(snapshot, result, _settings, retryAction: retryAction);
             SetLookupStatus(result);
             Trace($"lookup done senses={result.Senses.Count} source={result.Source} overlayVisible={_overlay?.IsVisible}");
         }
@@ -1083,11 +1167,12 @@ public partial class App : System.Windows.Application
     /// 返回 true 表示已经处理（包括校验失败/过期），false 表示 MT 未就绪、调用方应提示。
     /// </summary>
     private async Task<bool> TryShowSentenceTranslationAsync(SelectionSnapshot snapshot, int generation,
-        CancellationToken cancellationToken, KnowledgeMatches? knowledge = null)
+        CancellationToken cancellationToken, KnowledgeMatches? knowledge = null,
+        (string Source, string Target)? localDirection = null)
     {
         var mode = _settings.TranslationMode;
         if (mode == SentenceTranslationMode.LocalMt)
-            return await TryShowLocalMtAsync(snapshot, generation, cancellationToken);
+            return await TryShowLocalMtAsync(snapshot, generation, cancellationToken, localDirection);
 
         var local = mode == SentenceTranslationMode.LlmLocal;
         var label = local ? "LLM · 本机模型" : "LLM · API";
@@ -1107,19 +1192,36 @@ public partial class App : System.Windows.Application
             var endpoint = LlmTranslationClient.ResolveEndpoint(mode, options.Address);
             var key = local ? null : LlmCredentialStore.Read(endpoint);
             var provider = new LlmTranslationClient(local ? _llmLocalHttp : _llmApiHttp);
-            _overlay?.ShowTranslation(snapshot, "正在翻译…", _settings, modelLabel, label, local);
-            knowledge ??= await MatchKnowledgeAsync(snapshot.OcrTranslationText ?? snapshot.Text, cancellationToken);
+            var text = snapshot.OcrTranslationText ?? snapshot.Text;
+            var sourceLanguage = _settings.SourceLang == "auto" ? snapshot.SourceLanguageOverride ?? "auto" : _settings.SourceLang;
+            var targetLanguage = _settings.TargetLang;
+            var auto = sourceLanguage == "auto";
+            _overlay?.ShowTranslation(snapshot, auto ? "正在识别原文语言…" : "正在翻译…", _settings, modelLabel, label, local);
+            if (auto)
+                sourceLanguage = await provider.DetectSourceLanguageAsync(mode, options, key, text, cancellationToken);
             if (!IsCurrent()) return true;
-            var sourceLanguage=_settings.SourceLang;var targetLanguage=_settings.TargetLang;
+            knowledge ??= await MatchKnowledgeAsync(text, sourceLanguage, targetLanguage, cancellationToken);
+            if (!IsCurrent()) return true;
+            var kind = TextClassifier.Classify(text);
+            if (!snapshot.UseModelTranslation && (auto || snapshot.SourceLanguageOverride is not null) &&
+                sourceLanguage == "en" && targetLanguage == "zh-Hans" &&
+                knowledge.Hits.Count == 0 && kind is TextKind.Word or TextKind.Phrase)
+            {
+                var lookup = await _dictionary!.LookupAsync(text, targetLanguage, cancellationToken);
+                if (!IsCurrent()) return true;
+                if (lookup.Found)
+                {
+                    _overlay?.ShowLookup(snapshot, lookup, _settings);
+                    SetLookupStatus(lookup);
+                    return true;
+                }
+            }
             var preferenceStore=new TranslationPreferenceRepository(AppPaths.SettingsDatabase);
             var preferenceState=await preferenceStore.LoadAsync(cancellationToken);
-            var styles=TextClassifier.Classify(snapshot.OcrTranslationText??snapshot.Text) is TextKind.Sentence or TextKind.Paragraph
-                ? sourceLanguage=="auto"?TranslationPreferences.Applicable(preferenceState.Document,targetLanguage):TranslationPreferences.Selected(preferenceState.Document,sourceLanguage,targetLanguage) : [];
+            var styles = kind is TextKind.Sentence or TextKind.Paragraph
+                ? TranslationPreferences.Selected(preferenceState.Document, sourceLanguage, targetLanguage) : [];
             var document = await provider.TranslateDocumentAsync(mode, options, key,
-                snapshot.OcrTranslationText ?? snapshot.Text, sourceLanguage, targetLanguage, cancellationToken, knowledge.Hits,styles);
-            sourceLanguage=document.SourceLang;
-            styles=TranslationPreferences.Selected(preferenceState.Document,sourceLanguage,targetLanguage)
-                .Where(rule=>styles.Any(sent=>sent.Id==rule.Id)).ToArray();
+                text, sourceLanguage, targetLanguage, cancellationToken, knowledge.Hits, styles);
             var translated=document.Text;
             if (IsCurrent())
             {
@@ -1152,49 +1254,57 @@ public partial class App : System.Windows.Application
         {
             if (IsCurrent())
             {
-                var message = ex is LlmTranslationException ? ex.Message : "模型暂不可用，请检查「模型配置」设置。";
+                var uncertainLanguage = ex is LlmSourceLanguageException;
+                var message = ex is LlmTranslationException or LlmSourceLanguageException ? ex.Message : "模型暂不可用，请检查「模型配置」设置。";
                 var error = DictionaryResult.NotFound(snapshot.Text, message);
-                _overlay?.ShowLookup(snapshot, error, _settings, modelLabel, openModelSettings: true);
+                _overlay?.ShowLookup(snapshot, error, _settings, modelLabel,
+                    openModelSettings: !uncertainLanguage, chooseSourceLanguage: uncertainLanguage);
                 SetLookupStatus(error);
             }
         }
         return true;
     }
 
-    private async Task<bool> TryShowLocalMtAsync(SelectionSnapshot snapshot, int generation, CancellationToken cancellationToken)
+    private async Task<bool> TryShowLocalMtAsync(SelectionSnapshot snapshot, int generation,
+        CancellationToken cancellationToken, (string Source, string Target)? localDirection)
     {
         var textForTranslation = snapshot.OcrTranslationText ?? snapshot.Text;
-        var validation = LocalMtGuard.ValidateInput(textForTranslation, _settings.SourceLang, _settings.TargetLang);
+        var (source, target) = localDirection ?? (_settings.SourceLang, _settings.TargetLang);
+        var validation = LocalMtGuard.ValidateInput(textForTranslation, source, target, checkDirection: localDirection is null);
         if (!validation.Allowed)
         {
+            var reverse = !UsesLocalAutoDirection && validation.CanReverseChineseEnglish && await CanUseReverseTranslationAsync(cancellationToken);
+            if (generation != _lookupGeneration || !IsLookupTargetCurrent(snapshot)) return true;
             var blocked = DictionaryResult.NotFound(snapshot.Text, validation.Message!);
-            _overlay?.ShowLookup(snapshot, blocked, _settings, "本地 MT");
+            _overlay?.ShowLookup(snapshot, blocked, _settings, "离线翻译",
+                openModelSettings: validation.NeedsLanguageChange && !reverse,
+                retryAction: reverse ? TranslationRetry.ReverseDirection : TranslationRetry.Retry);
             SetLookupStatus(blocked);
             return true;
         }
 
-        if (!_settings.LocalMtEnabled || _localMt is not { IsConfigured: true })
-        {
-            return false;
-        }
+        if (!_settings.LocalMtEnabled) return false;
 
         try
         {
+            var provider = await SelectLocalMtDirectionAsync(source, target, cancellationToken);
+            if (provider is not { IsConfigured: true }) return false;
             bool IsCurrent() => !cancellationToken.IsCancellationRequested && _settings.Enabled &&
                 generation == _lookupGeneration && IsLookupTargetCurrent(snapshot);
             var finished = false;
+            if (!IsCurrent()) return true;
             _overlay?.ShowTranslation(snapshot, "正在本地翻译…", _settings);
             var progress = new Progress<TranslationDocument>(document =>
             {
                 if (finished || !IsCurrent()) return;
                 _overlay?.ShowTranslation(snapshot, document.Text, _settings,
-                    $"本地翻译 · {TranslationLanguages.Label(_settings.SourceLang)} → {TranslationLanguages.Label(_settings.TargetLang)} · 已处理 {document.Units.Count} 段 · 未译 {document.FailedCount}");
+                    $"本地翻译 · {TranslationLanguages.Label(source)} → {TranslationLanguages.Label(target)} · 已处理 {document.Units.Count} 段 · 未译 {document.FailedCount}");
             });
-            var result = await _localMt.TranslateDocumentAsync(textForTranslation, progress, cancellationToken);
+            var result = await provider.TranslateDocumentAsync(textForTranslation, progress, cancellationToken);
             finished = true;
             if (!IsCurrent()) return true;
             _overlay?.ShowTranslation(snapshot, result.Text, _settings,
-                result.FailedCount > 0 ? $"本地翻译 · {result.FailedCount} 段未译，已保留原文" : $"本地翻译 · {TranslationLanguages.Label(_settings.SourceLang)} → {TranslationLanguages.Label(_settings.TargetLang)}",
+                result.FailedCount > 0 ? $"本地翻译 · {result.FailedCount} 段未译，已保留原文" : $"本地翻译 · {TranslationLanguages.Label(source)} → {TranslationLanguages.Label(target)}",
                 openModelSettings: result.FailedCount > 0);
             _popper?.SetStatus(result.FailedCount > 0
                 ? $"部分完成 · {result.FailedCount} 段未译，已保留原文" : "本地翻译 · 未联网");
@@ -1208,16 +1318,24 @@ public partial class App : System.Windows.Application
                 return true;
             }
 
-            var error = DictionaryResult.NotFound(snapshot.Text, "本地 MT 暂不可用，请检查模型或重新选择后重试");
-            _overlay?.ShowLookup(snapshot, error, _settings, "本地 MT · OPUS-MT", openModelSettings: true);
+            var error = DictionaryResult.NotFound(snapshot.Text, "本地翻译暂不可用，可以重试或检查模型配置。");
+            _overlay?.ShowLookup(snapshot, error, _settings, "离线翻译", openModelSettings: true);
             SetLookupStatus(error);
             return true;
         }
     }
 
+    private void ShowLocalMtNotReady(SelectionSnapshot snapshot)
+    {
+        var result = DictionaryResult.NotFound(snapshot.Text, LocalMtNotReadyMessage());
+        _overlay?.ShowLookup(snapshot, result, _settings, "离线翻译",
+            openModelSettings: _settings.LocalMtEnabled, setupOfflineTranslation: !_settings.LocalMtEnabled);
+        SetLookupStatus(result);
+    }
+
     private string LocalMtNotReadyMessage() => _settings.LocalMtEnabled
-        ? "本地 MT 已启用，但 Host、DLL 或模型文件不完整；请在「模型配置」中检查"
-        : "普通句子翻译需要本地 MT；请在托盘菜单的「模型配置」中启用";
+        ? "离线翻译组件或语言包不完整，请检查模型配置。"
+        : "下载中英语言包后，即可离线翻译句子和段落。";
 
     /// <summary>
     /// Rewrites model paths that still point at the pre-portable
@@ -1247,7 +1365,26 @@ public partial class App : System.Windows.Application
         StartupLog.Write("startup: model path migrated to portable data folder");
     }
 
-    private LocalMtProvider? CreateLocalMtProvider()
+    private async Task<LocalMtProvider?> SelectLocalMtDirectionAsync(string source, string target, CancellationToken token)
+    {
+        await _localMtSwitch.WaitAsync(token);
+        try
+        {
+            token.ThrowIfCancellationRequested();
+            if (_localMt?.Options is { } options && (options.SourceLanguage, options.TargetLanguage) == (source, target))
+                return _localMt;
+            if (_localMt is not null)
+            {
+                await _localMt.DisposeAsync();
+                _localMt = null;
+            }
+            token.ThrowIfCancellationRequested();
+            return _localMt = CreateLocalMtProvider(source, target);
+        }
+        finally { _localMtSwitch.Release(); }
+    }
+
+    private LocalMtProvider? CreateLocalMtProvider(string? source = null, string? target = null)
     {
         // A saved path can point at the old %LOCALAPPDATA% install (or a USB stick
         // that is gone). Fall back to the portable default instead of reporting a
@@ -1261,7 +1398,7 @@ public partial class App : System.Windows.Application
         try
         {
             return new LocalMtProvider(LanguagePack.CreateOptions(
-                LocalMtOptions.DefaultHostPath(), modelPath, _settings.SourceLang, _settings.TargetLang,
+                LocalMtOptions.DefaultHostPath(), modelPath, source ?? _settings.SourceLang, target ?? _settings.TargetLang,
                 $"Thanslator.LocalMt.{Environment.ProcessId}", _settings.LocalMtThreads));
         }
         catch(Exception ex) when(ex is System.IO.IOException or System.IO.InvalidDataException or System.Text.Json.JsonException or ArgumentException)
@@ -1306,12 +1443,22 @@ public partial class App : System.Windows.Application
 
     private async Task ApplyCommittedModelSettingsAsync(AppSettings settings)
     {
-        ResetHover(hideOverlay: true);
+        var retained = _hoverSnapshot is { RetainedForRetry: true } snapshot ? snapshot : null;
+        if (_overlay is { IsInputVisible: true })
+        {
+            CancelLookup();
+            _overlay.ClearInputResult();
+        }
+        else if (retained is not null) CancelLookup();
+        else ResetHover(hideOverlay: true);
         var reload = _localMt is null || _settings.LocalMtModelPath != settings.LocalMtModelPath ||
-            _settings.SourceLang != settings.SourceLang || _settings.TargetLang != settings.TargetLang;
+            _settings.SourceLang != settings.SourceLang || _settings.TargetLang != settings.TargetLang ||
+            _settings.LocalMtEnabled != settings.LocalMtEnabled || _settings.LocalMtAutoDirection != settings.LocalMtAutoDirection;
         _settings.TranslationMode = settings.TranslationMode;
         _settings.SourceLang = settings.SourceLang;
         _settings.TargetLang = settings.TargetLang;
+        _settings.LocalMtAutoDirection = settings.LocalMtAutoDirection;
+        _settings.LocalMtExcludedLanguages = settings.LocalMtExcludedLanguages;
         _settings.LlmApi = settings.LlmApi;
         _settings.LlmLocal = settings.LlmLocal;
         _settings.LocalMtModelPath = settings.LocalMtModelPath;
@@ -1328,16 +1475,23 @@ public partial class App : System.Windows.Application
 
         if (reload)
         {
-            var previous = _localMt;
-            _localMt = CreateLocalMtProvider();
-            if (previous is not null) await previous.DisposeAsync();
+            await _localMtSwitch.WaitAsync();
+            try
+            {
+                if (_localMt is not null) await _localMt.DisposeAsync();
+                _localMt = CreateLocalMtProvider();
+            }
+            finally { _localMtSwitch.Release(); }
         }
         try { await RefreshTranslationContextAsync(); }
         catch (Exception)
         {
             Trace("translation context: unable to reload combinations after saving");
-            _popper?.UpdateTranslationButtons();
+            _popper?.UpdateKnowledgeComboVisibility();
         }
+        if (retained is not null && ReferenceEquals(_hoverSnapshot, retained) && _overlay is { IsVisible: true, IsInputVisible: false })
+            _overlay.ShowLookup(retained, DictionaryResult.NotFound(retained.Text, "设置已更新，可以用当前原文重试。"),
+                _settings, "原文已保留");
         _popper?.SetStatus(settings.TranslationMode switch
         {
             SentenceTranslationMode.LlmApi => "句段翻译 · LLM API",
@@ -1347,7 +1501,8 @@ public partial class App : System.Windows.Application
         });
     }
 
-    private void OpenLocalMtSettings() => OpenMoreSettings("models/translation");
+    private void OpenLocalMtSettings(bool setup = false) =>
+        OpenMoreSettings(setup ? "models/translation/download" : "models/translation");
 
     private bool ShouldGloss(SelectionSnapshot snapshot)
     {
@@ -1394,7 +1549,7 @@ public partial class App : System.Windows.Application
     private void OnOverlayDismissed(object? sender, EventArgs e)
     {
         CloseOcrRange();
-        if (_hoverSnapshot?.IsManualOcr == true)
+        if (_hoverSnapshot?.IsControlAnchored == true)
         {
             ResetHover(hideOverlay: false);
             return;
@@ -1443,7 +1598,7 @@ public partial class App : System.Windows.Application
 
     private bool IsLookupTargetCurrent(SelectionSnapshot snapshot)
     {
-        if (snapshot.IsManualOcr) return ReferenceEquals(snapshot, _hoverSnapshot);
+        if (snapshot.IsControlAnchored) return ReferenceEquals(snapshot, _hoverSnapshot);
         var foreground = NativeMethods.GetForegroundWindow();
         return foreground == snapshot.ForegroundHwnd ||
             (ReferenceEquals(snapshot, _ocrEditingSnapshot) && _overlay is { IsVisible: true } &&

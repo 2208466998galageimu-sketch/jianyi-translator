@@ -161,12 +161,14 @@ class LocalEngine {
       throw std::runtime_error("translator returned no result");
     }
 
+    const bool require_cjk = options_.architecture == "marian" &&
+        (options_.target_language == "zh" || options_.target_language.rfind("zh-", 0) == 0);
     for (const auto& hypothesis : results[0].hypotheses) {
       if (hypothesis.size() >= options.max_decoding_length) continue;
       std::string decoded;
       status = Decode(hypothesis, &decoded);
       if (!status.ok()) continue;
-      if (IsSaneOutput(decoded, options_.architecture != "m2m100")) {
+      if (IsSaneOutput(decoded, require_cjk)) {
         return Cleanup(decoded);
       }
     }
@@ -179,7 +181,7 @@ class LocalEngine {
         if (hypothesis.size() >= options.max_decoding_length) continue;
         std::string decoded;
         status = Decode(hypothesis, &decoded);
-        if (status.ok() && IsSaneOutput(decoded, options_.architecture != "m2m100")) return Cleanup(decoded);
+        if (status.ok() && IsSaneOutput(decoded, require_cjk)) return Cleanup(decoded);
       }
     }
 

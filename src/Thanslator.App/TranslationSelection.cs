@@ -89,23 +89,50 @@ internal static class TranslationSelection
         return pairs.Contains(current) ? current : pairs.Contains(preferred) ? preferred : pairs[0];
     }
 
+    internal static string[] DetectableLanguages((string Source, string Target)[] pairs) =>
+        pairs.Select(pair => pair.Source).Where(OfflineLanguageDetection.CanDetect).Distinct().ToArray();
+
     internal static AppSettings ChangeLanguages(
-        AppSettings settings, IReadOnlyList<JsonObject> models, string source, string target)
+        AppSettings settings, IReadOnlyList<JsonObject> models, string source, string target, bool autoDirection = false,
+        string[]? selectedAutoLanguages = null)
     {
         if ((source != "auto" && !MoreSettingsKnowledge.ValidLanguage(source)) ||
             target == "auto" || !MoreSettingsKnowledge.ValidLanguage(target) || source == target)
             throw new ArgumentException("请选择不同的原文语言和译文语言。");
+        var draft = settings.Clone();
         if (settings.TranslationMode == SentenceTranslationMode.LocalMt)
         {
             var installed = models.FirstOrDefault(model => IsCurrent(model, settings));
             var path = settings.LocalMtModelPath ?? AppPaths.DefaultModelDirectory;
-            if (installed is not null && !OfflineLanguages(installed).Contains((source, target)))
+            var pairs = installed is null ? [] : OfflineLanguages(installed);
+            var requestedAuto = source == "auto";
+            if (requestedAuto)
+            {
+                var incoming = pairs.Where(pair => pair.Target == target).Select(pair => pair.Source).ToArray();
+                if (incoming.Length == 0) throw new ArgumentException("当前离线语言包无法翻译到所选语言。");
+                source = incoming.Contains(settings.SourceLang) ? settings.SourceLang
+                    : incoming.Contains("en") ? "en" : incoming[0];
+                autoDirection = true;
+            }
+            if (installed is not null && !pairs.Contains((source, target)))
                 throw new ArgumentException("当前语言包未启用所选方向。");
             _ = LanguagePack.CreateOptions(LocalMtOptions.DefaultHostPath(), path, source, target);
+            if (selectedAutoLanguages is not null)
+            {
+                var available = DetectableLanguages(pairs);
+                draft.LocalMtExcludedLanguages = draft.LocalMtExcludedLanguages.Except(available)
+                    .Concat(available.Except(selectedAutoLanguages)).ToArray();
+            }
+            var choices = OfflineLanguageDetection.SourceChoices(pairs, source, target)
+                .Where(OfflineLanguageDetection.CanDetect).Except(draft.LocalMtExcludedLanguages);
+            var canDetect = choices.Any();
+            if (requestedAuto && !canDetect) throw new ArgumentException("请至少勾选一种支持当前翻译方向的识别语言。");
+            autoDirection &= canDetect;
         }
-        var draft = settings.Clone();
+        else autoDirection = false;
         draft.SourceLang = source;
         draft.TargetLang = target;
+        draft.LocalMtAutoDirection = autoDirection;
         return draft;
     }
 
@@ -124,6 +151,8 @@ internal static class TranslationSelection
             draft.TranslationMode = SentenceTranslationMode.LocalMt;
             draft.SourceLang = source;
             draft.TargetLang = target;
+            draft.LocalMtAutoDirection &= OfflineLanguageDetection.SourceChoices(OfflineLanguages(config), source, target)
+                .Where(OfflineLanguageDetection.CanDetect).Except(draft.LocalMtExcludedLanguages).Any();
             return draft;
         }
 

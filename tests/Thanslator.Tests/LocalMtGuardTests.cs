@@ -4,6 +4,38 @@ namespace Thanslator.Tests;
 
 public sealed class LocalMtGuardTests
 {
+    [Theory]
+    [InlineData("请打开设置。", "zh-Hans")]
+    [InlineData("请通过 API https://example.test/docs 访问设置。", "zh-Hans")]
+    [InlineData("Restart the app after installing the update.", "en")]
+    [InlineData("Please open the settings and change the language.", "en")]
+    [InlineData("Ouvrez les paramètres pour modifier la langue.", "fr")]
+    [InlineData("Öffnen Sie die Einstellungen, um die Sprache zu ändern.", "de")]
+    [InlineData("Abre la configuración para cambiar el idioma.", "es")]
+    [InlineData("Откройте настройки, чтобы изменить язык приложения.", "ru")]
+    [InlineData("模型 model", null)]
+    [InlineData("漢字とかな", "ja")]
+    [InlineData("설정 열기", "ko")]
+    [InlineData("2026 https://example.test/docs", null)]
+    public void OfflineDetection_UsesVisibleTextOnly(string text, string? expected)
+    {
+        Assert.Equal(expected, OfflineLanguageDetection.Detect(text));
+    }
+
+    [Fact]
+    public void OfflineDetection_RequiresAnEnabledRouteAndHonorsExclusions()
+    {
+        var choices = OfflineLanguageDetection.SourceChoices(
+            [("en", "zh-Hans"), ("zh-Hans", "en"), ("ja", "zh-Hans"), ("fr", "en")], "en", "zh-Hans");
+        Assert.Contains("ja", choices);
+        Assert.DoesNotContain("fr", choices);
+        Assert.Equal(("ja", "zh-Hans"), OfflineLanguageDetection.Resolve("ja", null, "en", "zh-Hans", choices, []));
+        Assert.Equal(("zh-Hans", "en"), OfflineLanguageDetection.Resolve("zh-Hans", null, "en", "zh-Hans", choices, []));
+        Assert.Null(OfflineLanguageDetection.Resolve("fr", null, "en", "zh-Hans", choices, []));
+        Assert.Null(OfflineLanguageDetection.Resolve("ja", null, "en", "zh-Hans", choices, ["ja"]));
+        Assert.Equal(("ja", "zh-Hans"), OfflineLanguageDetection.Resolve(null, "ja", "en", "zh-Hans", choices, ["ja"]));
+    }
+
     [Fact]
     public void ValidateOutput_DoesNotLetSourceMarkerHideAnotherArtifact()
     {
@@ -39,6 +71,19 @@ public sealed class LocalMtGuardTests
 
         Assert.False(result.Allowed);
         Assert.Contains("英→中", result.Message);
+        Assert.True(result.NeedsLanguageChange);
+    }
+
+    [Theory]
+    [InlineData("这是中文句子。", "en", true)]
+    [InlineData("漢字とかな", "en", false)]
+    [InlineData("한국어 안내", "en", false)]
+    [InlineData("这是中文句子。", "auto", false)]
+    public void ValidateInput_ReverseDirectionIsOnlyOfferedForLikelyChinese(string text, string source, bool expected)
+    {
+        var validation = LocalMtGuard.ValidateInput(text, source, "zh-Hans");
+        Assert.False(validation.Allowed);
+        Assert.Equal(expected, validation.CanReverseChineseEnglish);
     }
 
     [Fact]

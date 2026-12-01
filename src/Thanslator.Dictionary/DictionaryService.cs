@@ -20,6 +20,14 @@ public sealed partial class DictionaryService
     private readonly string _overridesPath;
     private readonly IReadOnlyList<string> _extraOverridesPaths;
     private readonly Lazy<IReadOnlyDictionary<string, IReadOnlyList<DictionarySense>>> _overrides;
+    private static readonly Lazy<IReadOnlyDictionary<string, IReadOnlyList<DictionarySense>>> Starter = new(() =>
+    {
+        using var stream = typeof(DictionaryService).Assembly
+            .GetManifestResourceStream("Thanslator.Dictionary.StarterDictionary.json")!;
+        var entries = new Dictionary<string, IReadOnlyList<DictionarySense>>(StringComparer.OrdinalIgnoreCase);
+        ReadSenses(entries, stream);
+        return entries;
+    });
 
     public DictionaryService(
         string? databasePath = null,
@@ -75,14 +83,8 @@ public sealed partial class DictionaryService
                 "当前为本地词典模式：只处理单词/短语；句子可以在托盘菜单的「翻译模型」中配置翻译");
         }
 
-        if (!IsAvailable)
-        {
-            return DictionaryResult.NotFound(
-                query,
-                "本地词典尚未安装（assets/dictionary/dict-en-zh.sqlite）");
-        }
-
-        var (exact, lemma) = await FindEntriesAsync(query, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        var (exact, lemma) = IsAvailable ? await FindEntriesAsync(query, cancellationToken) : (null, null);
         var dbEntry = exact;
         var usedLemma = false;
         var parsedSenses = exact is null
@@ -106,6 +108,11 @@ public sealed partial class DictionaryService
             {
                 hasOverride = _overrides.Value.TryGetValue(lemmaKey, out overrideSenses);
             }
+        }
+
+        if (parsedSenses.Count == 0 && !hasOverride && Starter.Value.TryGetValue(query, out var starterSenses))
+        {
+            return new DictionaryResult(query, query, null, starterSenses, true, "基础英中词典");
         }
 
         if (dbEntry is null && !hasOverride)
@@ -237,26 +244,25 @@ public sealed partial class DictionaryService
 
         try
         {
-            var json = File.ReadAllText(path);
-            var raw = JsonSerializer.Deserialize<Dictionary<string, List<CuratedSense>>>(json, JsonOptions);
-            if (raw is null)
-            {
-                return;
-            }
-
-            foreach (var (word, senses) in raw)
-            {
-                target[word] = senses
-                    .Where(s => s.Glosses is { Length: > 0 })
-                    .Select(s => new DictionarySense(
-                        string.IsNullOrWhiteSpace(s.Pos) ? "其他" : s.Pos,
-                        s.Glosses!))
-                    .ToArray();
-            }
+            using var stream = File.OpenRead(path);
+            ReadSenses(target, stream);
         }
         catch (Exception ex)
         {
             System.Diagnostics.Debug.WriteLine($"Failed to load dictionary overrides '{path}': {ex.Message}");
+        }
+    }
+
+    private static void ReadSenses(Dictionary<string, IReadOnlyList<DictionarySense>> target, Stream stream)
+    {
+        var raw = JsonSerializer.Deserialize<Dictionary<string, List<CuratedSense>>>(stream, JsonOptions);
+        if (raw is null) return;
+        foreach (var (word, senses) in raw)
+        {
+            target[word] = senses.Where(sense => sense.Glosses is { Length: > 0 })
+                .Select(sense => new DictionarySense(
+                    string.IsNullOrWhiteSpace(sense.Pos) ? "其他" : sense.Pos, sense.Glosses))
+                .ToArray();
         }
     }
 

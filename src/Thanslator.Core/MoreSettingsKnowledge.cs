@@ -79,9 +79,13 @@ public static class MoreSettingsKnowledge
                 throw new ArgumentException("组合配置无效或引用了已彻底删除的知识库。");
             ValidateOptionalText(combo, "deletedAt");
         }
-        var active = Text(document, "active");
-        if (active.Length > 0 && !presets.Any(combo => combo is not null && !Deleted(combo) && Text(combo, "id") == active))
-            throw new ArgumentException("当前组合不可用。");
+        ValidateOptionalText(document, "lastPreset");
+        foreach (var key in new[] { "active", "lastPreset" })
+        {
+            var preset = Text(document, key);
+            if (preset.Length > 0 && !presets.Any(combo => combo is not null && !Deleted(combo) && Text(combo, "id") == preset))
+                throw new ArgumentException("当前组合不可用。");
+        }
     }
 
     private static void ValidateTerms(JsonNode library, JsonArray terms)

@@ -66,6 +66,41 @@ public sealed class MoreSettingsTests
     }
 
     [Fact]
+    public async Task TurningKnowledgeOffKeepsThePresetWithoutUsingItsTerms()
+    {
+        var path = await Database();
+        try
+        {
+            var repository = new MoreSettingsRepository(path);
+            var initial = await repository.LoadAsync([]);
+            var document = Document();
+            document["presets"]!.AsArray().Add(new JsonObject
+            {
+                ["id"] = "other", ["name"] = "备选组合", ["mode"] = "manual", ["ids"] = new JsonArray("second")
+            });
+            document["lastPreset"] = "default";
+            document["active"] = null;
+            await repository.SaveAsync(document, initial.Revision);
+
+            var reopened = await new MoreSettingsRepository(path).LoadAsync([]);
+            Assert.Equal("default", MoreSettingsKnowledge.Text(reopened.Document, "lastPreset"));
+            Assert.Empty((await repository.MatchAsync("sensor", "en", "zh-Hans", [], default)).Hits);
+
+            reopened.Document["active"] = MoreSettingsKnowledge.Text(reopened.Document, "lastPreset");
+            await repository.SaveAsync(reopened.Document, reopened.Revision);
+            var result = await repository.MatchAsync("sensor", "en", "zh-Hans", [], default);
+            Assert.Equal("default", result.PresetId);
+            Assert.Equal("传感器", Assert.Single(result.Hits).Rule.Translation);
+
+            document["presets"]![0]!["deletedAt"] = "deleted";
+            Assert.Throws<ArgumentException>(() => MoreSettingsKnowledge.Validate(document));
+            document["lastPreset"] = null;
+            MoreSettingsKnowledge.Validate(document);
+        }
+        finally { SqliteConnection.ClearAllPools(); File.Delete(path); }
+    }
+
+    [Fact]
     public void DeletionAndCombinationPriority_UseOnlyLiveCommittedLibraries()
     {
         var document = Document();

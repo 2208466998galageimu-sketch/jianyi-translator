@@ -30,7 +30,7 @@ public sealed partial class MoreSettingsWindow
         CheckDownloadSpace(directory, ModelFileDownload.Inspect(root, files));
         using var http = ModelFileDownload.CreateClient();
         var progress = DownloadProgress();
-        foreach (var file in files) await ModelFileDownload.EnsureAsync(http, root, file, progress, token);
+        await ModelFileDownload.EnsurePackageAsync(http, root, files, progress, token);
         var license=await File.ReadAllBytesAsync(Path.Combine(AppPaths.AssetsDirectory,"licenses","RapidOCR-LICENSE.txt"),token);
         await File.WriteAllBytesAsync(Path.Combine(root,"LICENSE.txt"),license,token);
         var config = new JsonObject { ["formatVersion"]=1,["engine"]="paddle-ctc",["detector"]="det.onnx",

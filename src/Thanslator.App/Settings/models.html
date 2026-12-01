@@ -33,6 +33,7 @@ button[disabled]{opacity:.5;cursor:default}.primary{background:var(--accent);col
 .reveal{border-top:1px solid #ffffff17;padding:3px 13px 10px}.row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 0}.row+.row{border-top:1px solid #ffffff13}.row strong{font-size:13px}.row .muted{margin-top:2px}
 .language-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(132px,1fr));gap:7px}.language-grid label{display:flex;align-items:center;gap:7px;padding:7px 9px;background:#1b1c25;border:1px solid var(--edge);border-radius:8px;color:var(--fg);cursor:pointer}.language-grid input{width:auto;accent-color:var(--accent);margin:0}.language-grid label:has(:checked){border-color:#798dd8}.language-grid small{margin-left:auto;color:var(--mint)}.import-tools{display:flex;flex-wrap:wrap;align-items:center;gap:8px}.import-plan{display:grid;gap:6px;padding:10px 12px;border:1px solid var(--edge);border-radius:8px;background:#1b1c25}.import-plan ul{margin:0;padding-left:20px}.import-plan p{color:var(--sub)}
 .form{display:grid;gap:8px;padding:8px 0 2px}.form label{display:grid;gap:3px;font-size:12px;color:var(--sub)}
+
 input,select{min-width:0;width:100%;background:#181921;border:1px solid var(--edge);border-radius:7px;color:var(--fg);padding:7px 9px}
 .actions{display:flex;gap:7px;justify-content:flex-end;flex-wrap:wrap;margin-top:4px}.job{margin-top:12px;padding:10px 13px;background:#282e43;border:1px solid #4b5780;border-radius:9px}
 .meter{width:100%;height:6px;margin-top:8px;border-radius:50px;background:#141621;overflow:hidden}.meter i{display:block;height:100%;background:var(--accent);transition:width .2s}
@@ -96,8 +97,6 @@ const labels={mt:'本地翻译',llm:'本机 LLM',api:'远程 API',ocr:'本地 OC
 let pendingRemove=[],importReturn=null,returningImport=false;
 const languageNames={'zh-Hans':'简体中文',en:'英语',ja:'日语',ko:'韩语',fr:'法语',de:'德语',es:'西班牙语'};
 let selectedLanguages=new Set(['zh-Hans','en']);
-let languageDraft=null;
-function activeOffline(){return inventory.configs.find(c=>c.kind==='mt'&&c.path===inventory.currentMtPath);}
 let moreLanguages=false,pendingDownload=null;
 function downloadPosition(){
  const space=inventory.freeDownloadBytes==null?'':' · 可用 '+formatSize(inventory.freeDownloadBytes);
@@ -134,7 +133,8 @@ function languageRecommendation(){
    +'<div class="row"><small>'+esc((added.length?'新增 '+added.length+' 组双向翻译 · '+added.slice(0,3).join('、')+(added.length>3?' 等':''):'')||'')+'</small>'
    +button(moreLanguages?'收起语言':'选择语言','show-languages','','back')+'</div>'
    +(moreLanguages?'<div class="language-grid">'+checks+'</div>':'')
-   +(inventory.mtHostReady===false?'<small class="error">本地翻译组件缺失，请修复简译安装。</small>':'')
+    +(inventory.mtHostReady===false?'<small class="error">本地翻译组件缺失，请修复简译安装。</small>':
+      inventory.offline&&plan.remainingBytes>0?'<small class="error">离线模式已开启。关闭后可下载语言包。</small>':'')
    +'<details class="recommend-details"><summary>下载详情</summary><small>语言包 '+formatSize(plan.totalBytes)+' · Hugging Face · MIT</small></details></section>';
 }
 const connectionDrafts=new Map();let modelDraftDirty=false,modelOptions=[],assistantRoute='api',provider='custom';
@@ -219,7 +219,7 @@ function downloads(){
  };
  const first=currentBuiltIn||unavailable?0:1;
  const builtIn=currentBuiltIn?'<div class="row"><strong>内置 OCR</strong><span class="pill">使用中</span></div>':'';
- const warning=unavailable?'<p class="error">当前安装缺少 OCR 运行组件，请使用带 OCR 的安装包。</p>':'';
+ const warning=unavailable?'<p class="muted">'+(inventory.basicOcr?'基础 OCR 已可框选中英文。推荐模型需要额外的 Paddle OCR 组件。':'OCR 组件缺失，请重新安装简译。')+'</p>':'';
  const runtime=ocr?'':'<div class="row"><small>'+(inventory.runtimeInstalled?'运行组件可用':'需要本机运行组件')+'</small>'
    +button(inventory.runtimeInstalled?'更新组件':'查看组件下载量','runtime','','back',inventory.offline)+'</div>';
  return downloadPosition()+warning+builtIn+runtime+choices.slice(0,first).map(entry).join('')
@@ -246,26 +246,15 @@ async function reviewRuntime(tag=''){
  apply.textContent=tag?'下载并启用':'安装组件';
  document.querySelector('#download-confirm').showModal();
 }
-function languageForm(){
- const codes={'auto':'自动识别',en:'英语','zh-Hans':'简体中文',ja:'日语',ko:'韩语',fr:'法语',de:'德语',es:'西班牙语'};
- let source=languageDraft?.source||inventory.source||'auto',target=languageDraft?.target||inventory.target||'zh-Hans';
- const keys=activeOffline()?.keys||[],localPack=inventory.mode==='mt';
- if(localPack&&!keys.length)return '';
- const from=localPack?[...new Set(keys.map(key=>key.split(':')[0]))]:Object.keys(codes);
- if(!from.includes(source))source=from[0];
- const targets=localPack?keys.filter(key=>key.split(':')[0]===source).map(key=>key.split(':')[1]):Object.keys(codes).filter(code=>code!=='auto'&&code!==source);
- if(!targets.includes(target))target=targets[0];
- const select=(name,selected,choices)=>'<label>'+(name==='source'?'原文语言':'译文语言')+'<select name="'+name+'">'+choices.map(code=>'<option value="'+code+'" '+(code===selected?'selected':'')+'>'+esc(codes[code]||code)+'</option>').join('')+'</select></label>';
- return '<details class="group" style="padding:10px;margin-top:10px"><summary>'+esc(codes[source]||source)+' → '+esc(codes[target]||target)+'</summary><form class="form" id="language-form">'+select('source',source,from)+select('target',target,targets)+'<div class="actions"><button class="primary">保存语言</button></div></form></details>';
-}
 function publish(){parent.postMessage({type:'jianyi-model-config',height:document.querySelector('main').offsetHeight,page,state:inventory,assistantReady:inventory.configs.some(c=>c.kind==='assistant')},'*');}
 function render(){
  const title=page==='assistant'?'导入助手模型':page==='ocr'?'OCR 模型':'翻译模型';
  const select=page==='translation'?'<div class="selection">'+button('本地翻译','method','mt',method==='mt'?'selected':'')+button('LLM 翻译','method',method==='api'?'api':'llm',method!=='mt'?'selected':'')+'</div>'+(method!=='mt'?'<div class="selection secondary">'+button('本机模型','method','llm',method==='llm'?'selected':'')+button('远程 API','method','api',method==='api'?'selected':'')+'</div>':''):(page==='assistant'?'<div class="selection">'+button('本机服务','assistant-route','llm',assistantRoute==='llm'?'selected':'')+button('远程 API','assistant-route','api',assistantRoute==='api'?'selected':'')+'</div>':'');
  const active=inventory.configs.find(c=>page==='assistant'?c.kind==='assistant':c.kind===(page==='translation'?inventory.mode:method)&&current(c));
- const summary=active?modelName(active):page==='ocr'&&inventory.bundledOcr?'内置 OCR':'未配置';
- const header='<h1>'+title+'</h1><section class="card stack current-card"><div class="row"><div class="grow"><small class="muted">当前使用</small><strong class="current">'+esc(summary)+'</strong></div><span class="pill">'+(active?'使用中':page==='ocr'&&inventory.bundledOcr?'内置组件':'未配置')+'</span></div>'+(active?'<div class="row"><small>'+checkText(active)+'</small>'+button('重新检测','check',active.id)+'</div>':'')+'</section>';
- app.innerHTML=(page==='assistant'&&importReturn?button('‹ 返回导入','return-import','','back'):'')+header+select+(page==='translation'?languageForm():'')+'<div class="details">'
+ const builtIn=page==='ocr'&&(inventory.bundledOcr?'内置 OCR':inventory.basicOcr?'基础 OCR · 中英':'');
+ const summary=active?modelName(active):builtIn||'未配置';
+ const header='<h1>'+title+'</h1><section class="card stack current-card"><div class="row"><div class="grow"><small class="muted">当前使用</small><strong class="current">'+esc(summary)+'</strong></div><span class="pill">'+(active?'使用中':builtIn?'内置组件':'未配置')+'</span></div>'+(active?'<div class="row"><small>'+checkText(active)+'</small>'+button('重新检测','check',active.id)+'</div>':'')+'</section>';
+ app.innerHTML=(page==='assistant'&&importReturn?button('‹ 返回导入','return-import','','back'):'') +header+select+'<div class="details">'
  +toggle('切换已有','installed',installed())+(page==='assistant'?connection('assistant'):method==='api'?connection('api'):toggle('推荐下载','downloads',downloads())+toggle('导入自备模型','import',importView())+(method==='llm'?toggle('连接本机服务','connection',connection('llm')):''))
  +'</div><div class="storage-link">'+button('下载与存储','storage','','back')+'</div><p id="native-status" class="muted" role="status">'+esc(note)+'</p>'+(busy?'<div class="job">正在处理… '+button('取消','cancel')+'</div>':'');
  if(busy)for(const b of app.querySelectorAll('button,input,select'))if(b.dataset.action!=='cancel')b.disabled=true;
@@ -275,9 +264,9 @@ function render(){
 }
 function updateEndpoint(){const form=app.querySelector('#connection'),node=document.getElementById('resolved-endpoint');if(!form||!node)return;try{const url=new URL(form.elements.address.value);let path=url.pathname.replace(/\/$/,'');if(!path.endsWith('/chat/completions'))path=path?path+'/chat/completions':'/v1/chat/completions';url.pathname=path;node.textContent='请求地址：'+url.href;}catch{node.textContent='';}}
 function connectionValues(){const form=app.querySelector('#connection');if(!form)return null;return {...Object.fromEntries(new FormData(form)),kind:form.dataset.kind,id:form.elements.configId.value};}
-window.hasModelDraft=()=>modelDraftDirty||!!languageDraft;
-window.discardModelDraft=()=>{connectionDrafts.clear();modelDraftDirty=false;languageDraft=null;modelOptions=[];render();};
-window.saveModelDraft=async()=>{if(languageDraft){const value=await run('languages',languageDraft);if(!value)return false;}if(modelDraftDirty){const values=connectionValues();if(!values)return false;const value=await run('configure-model',values);if(!value)return false;modelDraftDirty=false;}return true;};
+window.hasModelDraft=()=>modelDraftDirty;
+window.discardModelDraft=()=>{connectionDrafts.clear();modelDraftDirty=false;modelOptions=[];render();};
+window.saveModelDraft=async()=>{if(modelDraftDirty){const values=connectionValues();if(!values)return false;const value=await run('configure-model',values);if(!value)return false;modelDraftDirty=false;}return true;};
 async function run(action,data){
  if(busy&&action!=='cancel')return;
  if(action==='cancel'){await parent.nativeCall('cancel',{});return;}
@@ -292,8 +281,8 @@ async function run(action,data){
  }
  finally{busy=false;render();}
 }
-function syncNativeModels(value,preserveDraft=false){
- const first=!inventory.loaded;inventory=value;inventory.loaded=true;if(!preserveDraft)languageDraft=null;
+function syncNativeModels(value){
+ const first=!inventory.loaded;inventory=value;inventory.loaded=true;
  if(first&&page==='translation')method=value.mode;
  if(page==='ocr')method='ocr';else if(page==='assistant')method='assistant';
  render();
@@ -303,7 +292,10 @@ window.showNativeProgress=message=>{const node=document.getElementById('native-s
 window.addEventListener('message',event=>{
  if(event.source!==parent||event.data?.type!=='jianyi-open-model-page')return;
  page=event.data.page;
- if(returningImport){method=importReturn;expanded='import';importReturn=null;returningImport=false;}
+  if(page==='translation'&&event.data.section==='download'){
+   method='mt';expanded='downloads';selectedLanguages=new Set(['zh-Hans','en']);moreLanguages=false;returningImport=false;
+  }
+  else if(returningImport){method=importReturn;expanded='import';importReturn=null;returningImport=false;}
  else{method=page==='ocr'?'ocr':page==='assistant'?'assistant':inventory.mode;expanded='installed';if(page==='assistant'){const record=inventory.configs.find(row=>row.kind==='assistant');assistantRoute=record&&/^http:\/\/(127\.0\.0\.1|localhost)/.test(record.address)?'llm':'api';}}
  note='';render();
 });
@@ -319,7 +311,10 @@ app.addEventListener('click',async event=>{
    else await reviewRuntime(value);
  }
  else if(action==='download-ocr')await run('download-ocr',{id:value});
- else if(action==='download-languages')await run('download-languages',{languages:[...selectedLanguages]});
+ else if(action==='download-languages'){
+  const value=await run('download-languages',{languages:[...selectedLanguages]});
+  if(value?.configs){note='离线翻译已启用。返回文档，选中一句话后停留即可翻译。';render();}
+ }
  else if(action==='runtime')await reviewRuntime();
  else if(action==='show-languages'){moreLanguages=!moreLanguages;render();}
  else if(action==='storage'){parent.openPage('storage');}
@@ -350,15 +345,6 @@ app.addEventListener('change',event=>{
  if(event.target.name==='offline-language'){
    if(event.target.checked)selectedLanguages.add(event.target.value);else selectedLanguages.delete(event.target.value);return;
  }
- if(event.target.closest('#language-form')){
-   const form=event.target.form;languageDraft={source:form.elements.source.value,target:form.elements.target.value};
-   if(event.target.name==='source'){
-     const choices=inventory.mode==='mt'?(activeOffline()?.keys||[]).filter(key=>key.split(':')[0]===languageDraft.source).map(key=>key.split(':')[1]):Object.keys(languageNames).filter(code=>code!==languageDraft.source);
-     form.elements.target.innerHTML=choices.map(code=>'<option value="'+code+'">'+esc(languageNames[code]||code)+'</option>').join('');
-     languageDraft.target=form.elements.target.value;
-   }
-   return;
- }
  const items=[...app.querySelectorAll('[name="remove-model"]')],master=document.getElementById('all-models');if(!master)return;
  if(event.target===master)items.forEach(i=>i.checked=master.checked);
  const n=items.filter(i=>i.checked).length;master.checked=!!items.length&&n===items.length;master.indeterminate=n>0&&n<items.length;
@@ -370,7 +356,6 @@ app.addEventListener('input',event=>{
  connectionDrafts.set(form.dataset.kind,values);modelDraftDirty=true;updateEndpoint();
 });
 app.addEventListener('submit',async event=>{
- if(event.target.id==='language-form'){event.preventDefault();const values=Object.fromEntries(new FormData(event.target));const result=await run('languages',values);if(result)languageDraft=null;return;}
  if(event.target.id!=='connection')return;event.preventDefault();
  const form=new FormData(event.target),kind=event.target.dataset.kind,data=Object.fromEntries(form);data.kind=kind;data.id=data.configId||'';
  const result=await run(event.submitter?.dataset.mode==='test'?'test-model':'configure-model',data);
