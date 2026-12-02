@@ -147,7 +147,7 @@ public partial class App : System.Windows.Application
                 UiaSelectionReader.Diagnostic = m => Trace(m);
             }
             _localMt = CreateLocalMtProvider();
-            _overlay = new OverlayWindow();
+            _overlay = new OverlayWindow { Topmost = _settings.WindowsOnTop };
             _overlay.Dismissed += OnOverlayDismissed;
             _overlay.ModelSettingsRequested += (snapshot, setup) =>
             {
@@ -337,7 +337,8 @@ public partial class App : System.Windows.Application
             return;
         }
         _moreSettingsWindow = new MoreSettingsWindow(_settings, SaveLocalMtSettingsAsync, SaveSettingsAsync,
-            async () => { ResetHover(hideOverlay: true); await RefreshTranslationContextAsync(); }, CommitDataChangeAsync, page, _settingsOperation);
+            async () => { ResetHover(hideOverlay: true); await RefreshTranslationContextAsync(); }, CommitDataChangeAsync, page, _settingsOperation)
+            { Topmost = _settings.WindowsOnTop };
         _moreSettingsWindow.Closed += (_, _) => _moreSettingsWindow = null;
         _moreSettingsWindow.Show();
     }
@@ -382,6 +383,8 @@ public partial class App : System.Windows.Application
 
     private void ApplyCaptureSettings(AppSettings settings)
     {
+        if (_overlay is not null) _overlay.Topmost = settings.WindowsOnTop;
+        if (_moreSettingsWindow is not null) _moreSettingsWindow.Topmost = settings.WindowsOnTop;
         ResetHover(hideOverlay: true);
         if (!settings.Enabled) CancelManualOcr();
         if (!settings.Enabled || !settings.OcrEnabled) _ocrCapture.Stop();
@@ -400,6 +403,7 @@ public partial class App : System.Windows.Application
             try
             {
                 _settings.Enabled = loaded.Enabled;
+                _settings.WindowsOnTop = loaded.WindowsOnTop;
                 _settings.LiteralMode = loaded.LiteralMode;
                 _settings.IncludePhrases = loaded.IncludePhrases;
                 _settings.SurfaceMode = loaded.SurfaceMode;
@@ -1187,8 +1191,13 @@ public partial class App : System.Windows.Application
                 throw new LlmTranslationException("离线模式下请在「模型配置」中选择本机模型。");
             if (!IsCurrent()) return true;
 
-            if (local && !string.IsNullOrEmpty(_settings.ManagedLlmStorageRoot))
-                options = options with { Address = await ManagedOllama.Shared.EnsureAsync(_settings.ManagedLlmStorageRoot, _settings.OllamaRuntimePath, cancellationToken) };
+            var managedRoot = _settings.ManagedLlmStorageRoot;
+            var managedOllama = false;
+            if (local && !string.IsNullOrEmpty(managedRoot))
+            {
+                options = options with { Address = await ManagedOllama.Shared.EnsureAsync(managedRoot, _settings.OllamaRuntimePath, cancellationToken) };
+                managedOllama = true;
+            }
             var endpoint = LlmTranslationClient.ResolveEndpoint(mode, options.Address);
             var key = local ? null : LlmCredentialStore.Read(endpoint);
             var provider = new LlmTranslationClient(local ? _llmLocalHttp : _llmApiHttp);
@@ -1221,7 +1230,7 @@ public partial class App : System.Windows.Application
             var styles = kind is TextKind.Sentence or TextKind.Paragraph
                 ? TranslationPreferences.Selected(preferenceState.Document, sourceLanguage, targetLanguage) : [];
             var document = await provider.TranslateDocumentAsync(mode, options, key,
-                text, sourceLanguage, targetLanguage, cancellationToken, knowledge.Hits, styles);
+                text, sourceLanguage, targetLanguage, cancellationToken, knowledge.Hits, styles, managedOllama);
             var translated=document.Text;
             if (IsCurrent())
             {

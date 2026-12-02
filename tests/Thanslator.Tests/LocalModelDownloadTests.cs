@@ -6,6 +6,37 @@ namespace Thanslator.Tests;
 
 public sealed class LocalModelDownloadTests
 {
+    [Theory]
+    [InlineData("https://dd20bb891979d25aebc8bec07b2b3bbc.r2.cloudflarestorage.com/blob", true)]
+    [InlineData("https://untrusted.r2.cloudflarestorage.com/blob", false)]
+    [InlineData("http://ollama.com/blob", false)]
+    [InlineData("https://127.0.0.1:11434/blob", false)]
+    public async Task OfficialRegistry_FollowsOnlyVerifiedHostsAndKeepsResumeRange(string redirect, bool accepted)
+    {
+        var calls = 0;
+        using var http = new HttpClient(new RecommendedOllamaDownload.RegistryRedirect(new Handler((request, _) =>
+        {
+            Assert.Equal(20L, Assert.Single(request.Headers.Range!.Ranges).From);
+            if (++calls == 1) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.TemporaryRedirect)
+                { Headers = { Location = new Uri(redirect) } });
+            Assert.Equal(redirect, request.RequestUri!.AbsoluteUri);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.PartialContent));
+        })));
+        using var req = new HttpRequestMessage(HttpMethod.Get, "https://registry.ollama.ai/v2/library/qwen2.5/blobs/sha256:test");
+        req.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(20, null);
+        if (accepted)
+        {
+            using var reply = await http.SendAsync(req);
+            Assert.Equal(HttpStatusCode.PartialContent, reply.StatusCode);
+            Assert.Equal(2, calls);
+        }
+        else
+        {
+            await Assert.ThrowsAsync<InvalidDataException>(() => http.SendAsync(req));
+            Assert.Equal(1, calls);
+        }
+    }
+
     [Fact]
     public async Task Download_RequiresSuccessAndLocalInstalledConfirmation()
     {

@@ -39,6 +39,62 @@ public sealed class OcrTests
         if (width == 1200) Assert.Equal(new System.Drawing.Size(width, height), size);
     }
 
+    [Fact]
+    public void LargeRegion_TilesCoverTheOriginalPixelsWithinWorkerLimits()
+    {
+        var size = new System.Drawing.Size(3840, 2160);
+        var area = new System.Drawing.Rectangle(System.Drawing.Point.Empty, size);
+        var tiles = ScreenOcrCapture.RecognitionTiles(size);
+        Assert.InRange(tiles.Length, 2, 12);
+        using var remaining = new System.Drawing.Region(area);
+        foreach (var tile in tiles)
+        {
+            Assert.Equal(tile.Size, ScreenOcrCapture.GetRecognitionSize(tile.Width, tile.Height));
+            Assert.True(area.Contains(tile));
+            remaining.Exclude(tile);
+        }
+        using var bitmap = new System.Drawing.Bitmap(8, 8);
+        using var graphics = System.Drawing.Graphics.FromImage(bitmap);
+        Assert.True(remaining.IsEmpty(graphics));
+        Assert.Single(ScreenOcrCapture.RecognitionTiles(new(1200, 700)));
+    }
+
+    [Fact]
+    public async Task LargeRegion_PrefersTheFullLineAcrossTileSeamsAndKeepsSeparateRows()
+    {
+        using var bitmap = new System.Drawing.Bitmap(1800, 300);
+        var calls = 0;
+        var lines = await ScreenOcrCapture.RecognizeBitmapAsync(bitmap, (_, _, _, _) =>
+        {
+            calls++;
+            return Task.FromResult<IReadOnlyList<OcrLine>>(calls == 1 ?
+                [new("full line", new(765, 20, 160, 18), .82), new("full line", new(765, 60, 160, 18), .9)] :
+                [new("line", new(0, 20, 121, 18), .98), new("another", new(300, 90, 120, 18), .9)]);
+        }, CancellationToken.None);
+        Assert.Equal(2, calls);
+        Assert.Equal(new[] { "full line", "full line", "another" }, lines.Select(line => line.Text));
+        Assert.Equal(1104, lines[^1].Bounds.Left);
+    }
+
+    [Fact]
+    public async Task LargeRegion_RereadsTwoClippedFragmentsAsOneLine()
+    {
+        using var bitmap = new System.Drawing.Bitmap(1800, 300);
+        var calls = 0;
+        var lines = await ScreenOcrCapture.RecognizeBitmapAsync(bitmap, (_, _, _, _) =>
+            Task.FromResult<IReadOnlyList<OcrLine>>(++calls switch
+            {
+                1 => [new("The sensor reports", new(700, 20, 294, 22), .9)],
+                2 => [new("reports 2.5 volts.", new(2, 20, 319, 22), .9)],
+                _ => [new("The sensor reports 2.5 volts.", new(16, 20, 425, 22), .95),
+                    new("Adjacent row", new(16, 58, 120, 18), .95)]
+            }), CancellationToken.None);
+        Assert.Equal(3, calls);
+        var line = Assert.Single(lines);
+        Assert.Equal("The sensor reports 2.5 volts.", line.Text);
+        Assert.Equal(new RectD(700, 20, 425, 22), line.Bounds);
+    }
+
     [Theory]
     [InlineData(3840, 2160, true)]
     [InlineData(3841, 2160, false)]

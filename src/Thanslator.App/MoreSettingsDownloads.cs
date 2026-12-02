@@ -135,20 +135,22 @@ public sealed partial class MoreSettingsWindow
         using var http = LlmTranslationClient.CreateHttpClient(true);
         http.Timeout = Timeout.InfiniteTimeSpan;
         var downloader = new LocalModelDownloads(http);
-        using (var listDeadline = CancellationTokenSource.CreateLinkedTokenSource(token))
+        async Task<IReadOnlyList<string>> ListReadyAsync()
         {
+            using var listDeadline = CancellationTokenSource.CreateLinkedTokenSource(token);
             listDeadline.CancelAfter(TimeSpan.FromSeconds(15));
-            IReadOnlyList<string> installed;
-            try { installed = await downloader.ListAsync(address, listDeadline.Token); }
+            try { return await downloader.ListAsync(address, listDeadline.Token); }
             catch (OperationCanceledException) when (!token.IsCancellationRequested)
             { throw new IOException("检查本机已下载模型超时。"); }
-            if (!installed.Contains(model.Tag, StringComparer.Ordinal))
-            {
-                _localDownloads.Remove((root, model.Tag));
-                if (_settings.OfflineMode) throw new ArgumentException("此模型需要联网下载，离线模式已开启。");
-                ModelFileDownload.RequireSpace(root, model.DownloadBytes + MinimumFreeSpace);
-                await downloader.DownloadAsync(address, model.Tag, progress, token);
-            }
+        }
+        if (!(await ListReadyAsync()).Contains(model.Tag, StringComparer.Ordinal))
+        {
+            _localDownloads.Remove((root, model.Tag));
+            if (_settings.OfflineMode) throw new ArgumentException("此模型需要联网下载，离线模式已开启。");
+            using var registry = RecommendedOllamaDownload.CreateClient();
+            await RecommendedOllamaDownload.InstallAsync(registry, root, model.Tag, progress, token);
+            if (!(await ListReadyAsync()).Contains(model.Tag, StringComparer.Ordinal))
+                throw new IOException("模型已下载，本机运行组件未读取到模型，请重试。");
         }
         _localDownloads.Add((root, model.Tag));
 

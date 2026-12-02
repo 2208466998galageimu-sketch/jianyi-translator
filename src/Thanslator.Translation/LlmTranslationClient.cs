@@ -87,7 +87,7 @@ public sealed partial class LlmTranslationClient(HttpClient http)
     }
 
     private async Task<string> SendChatAsync(SentenceTranslationMode mode,LlmConnectionSettings options,string? apiKey,
-        string system,string userContent,CancellationToken cancellationToken,bool json=false)
+        string system,string userContent,CancellationToken cancellationToken,bool json=false,object? schema=null)
     {
         var endpoint = ResolveEndpoint(mode, options.Address);
         var model = options.Model?.Trim();
@@ -113,7 +113,10 @@ public sealed partial class LlmTranslationClient(HttpClient http)
                     new { role = "user", content = userContent }
                 },
                 stream = false,
-                response_format=json?new {type="json_object"}:null
+                temperature = schema is null ? (int?)null : 0,
+                response_format = schema is not null
+                    ? (object)new { type = "json_schema", json_schema = new { name = "aligned_translation", schema, strict = true } }
+                    : json ? new { type = "json_object" } : null
             },options:new JsonSerializerOptions(JsonSerializerDefaults.Web){DefaultIgnoreCondition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull})
         };
         if (mode == SentenceTranslationMode.LlmApi)

@@ -344,7 +344,7 @@ public partial class OverlayWindow : Window
         Width = surface == SurfaceMode.Panel ? 440 : 360;
 
         var hwnd = new WindowInteropHelper(this).EnsureHandle();
-        NativeWindowStyles.ApplyOverlayStyles(hwnd, clickThrough: surface == SurfaceMode.Tooltip, allowActivation: input);
+        NativeWindowStyles.ApplyOverlayStyles(hwnd, clickThrough: surface == SurfaceMode.Tooltip, allowActivation: input, topmost: Topmost);
 
         Opacity = 0;
         if (!IsVisible)

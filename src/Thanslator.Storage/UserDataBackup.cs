@@ -10,7 +10,7 @@ public sealed record BackupPreview(JsonObject Document, long KnowledgeRevision, 
 
 public sealed class UserDataBackup(string databasePath)
 {
-    private static readonly string[] BooleanKeys = ["enabled", "literalMode", "includePhrases", "offlineMode", "clipboardFallback", "ocrEnabled"];
+    private static readonly string[] BooleanKeys = ["enabled", "literalMode", "includePhrases", "offlineMode", "clipboardFallback", "ocrEnabled", "windowsOnTop"];
     private static readonly Dictionary<string, (int Min, int Max)> NumberKeys = new()
     {
         ["dwellMs"] = (200, 1000), ["panelAutoCloseMs"] = (0, 86400000), ["ocrShortWords"] = (1, 10000), ["ocrMediumWords"] = (2, 10000),

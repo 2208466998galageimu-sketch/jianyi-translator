@@ -58,6 +58,36 @@ public sealed class LlmTranslationTests
     }
 
     [Theory]
+    [InlineData("""{"unit_0003":"第二句 ⟦0⟧。","unit_0000":"第一句。"}""", true)]
+    [InlineData("""{"unit_0000":"第一句。"}""", false)]
+    [InlineData("""{"unit_0003":"第二句 ⟦0⟧。","unit_0000":"第一句。","unit_0000":"重复。"}""", false)]
+    [InlineData("""{"unit_0003":"第二句。","unit_0000":"第一句。"}""", false)]
+    public async Task ManagedOllama_RequiresEachUnitAndPreservesAlignment(string reply, bool valid)
+    {
+        using var http = new HttpClient(new Handler(async (request, token) =>
+        {
+            using var json = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(token));
+            var format = json.RootElement.GetProperty("response_format");
+            Assert.Equal("json_schema", format.GetProperty("type").GetString());
+            var schema = format.GetProperty("json_schema").GetProperty("schema");
+            Assert.False(schema.GetProperty("additionalProperties").GetBoolean());
+            Assert.Equal(new[] { "unit_0000", "unit_0003" },
+                schema.GetProperty("required").EnumerateArray().Select(key => key.GetString()));
+            using var input = JsonDocument.Parse(json.RootElement.GetProperty("messages")[1].GetProperty("content").GetString()!);
+            Assert.Equal("See ⟦0⟧", input.RootElement.GetProperty("source_units").GetProperty("unit_0003").GetString());
+            return Reply(reply);
+        }));
+        var client = new LlmTranslationClient(http);
+        var translation = client.TranslateDocumentAsync(SentenceTranslationMode.LlmLocal,
+            new("http://127.0.0.1:11434/v1", "qwen2.5:1.5b"), null, "First sentence.\n\nSee https://example.com",
+            "en", "zh-Hans", CancellationToken.None, managedOllama: true);
+        if (valid)
+            Assert.Equal("第一句。\n\n第二句 https://example.com。", (await translation).Text);
+        else
+            await Assert.ThrowsAsync<LlmTranslationException>(() => translation);
+    }
+
+    [Theory]
     [InlineData(SentenceTranslationMode.LlmApi, "https://example.com", "https://example.com/v1/chat/completions")]
     [InlineData(SentenceTranslationMode.LlmApi, "https://example.com/v1/chat/completions/", "https://example.com/v1/chat/completions")]
     [InlineData(SentenceTranslationMode.LlmLocal, "http://localhost:11434/v1", "http://127.0.0.1:11434/v1/chat/completions")]

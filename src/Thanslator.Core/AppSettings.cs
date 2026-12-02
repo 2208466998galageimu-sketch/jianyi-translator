@@ -39,6 +39,7 @@ public enum LocalMtModelStatus
 public sealed class AppSettings
 {
     public bool Enabled { get; set; } = true;
+    public bool WindowsOnTop { get; set; } = true;
     public bool LiteralMode { get; set; }
     public bool IncludePhrases { get; set; }
     public SurfaceMode SurfaceMode { get; set; } = SurfaceMode.Tooltip;

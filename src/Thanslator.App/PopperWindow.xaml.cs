@@ -181,6 +181,8 @@ public partial class PopperWindow : Window
         {
             EnabledToggle.IsChecked = _settings.Enabled;
             OcrToggle.IsChecked = _settings.OcrEnabled;
+            WindowsOnTopToggle.IsChecked = _settings.WindowsOnTop;
+            Topmost = _settings.WindowsOnTop;
             UpdateClipboardFallbackUi();
             ApplySurfaceUi();
             ApplyModeUi();
@@ -463,6 +465,13 @@ public partial class PopperWindow : Window
         }
         _settings.OcrEnabled = enable;
         SetStatus(enable ? "自动识图已开启" : "自动识图已关闭");
+        PersistAsync();
+    }
+
+    private void WindowsOnTopToggle_Click(object sender, RoutedEventArgs e)
+    {
+        _settings.WindowsOnTop = WindowsOnTopToggle.IsChecked == true;
+        Topmost = _settings.WindowsOnTop;
         PersistAsync();
     }
 

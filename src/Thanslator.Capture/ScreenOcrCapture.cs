@@ -39,6 +39,108 @@ public sealed class ScreenOcrCapture : IDisposable
         return new Size(Math.Max(1, (int)Math.Floor(width * scale)), Math.Max(1, (int)Math.Floor(height * scale)));
     }
 
+    internal static Rectangle[] RecognitionTiles(Size size)
+    {
+        if (GetRecognitionSize(size.Width, size.Height) == size)
+            return [new Rectangle(Point.Empty, size)];
+
+        static (int Start, int End)[] Slice(int length, int limit, int overlap)
+        {
+            if (length <= limit) return [(0, length)];
+            var count = (length - overlap + limit - overlap - 1) / (limit - overlap);
+            return Enumerable.Range(0, count).Select(index => (
+                Math.Max(0, index * length / count - overlap / 2),
+                Math.Min(length, (index + 1) * length / count + overlap / 2))).ToArray();
+        }
+
+        return (from y in Slice(size.Height, 800, 80)
+                from x in Slice(size.Width, 1280, 192)
+                select Rectangle.FromLTRB(x.Start, y.Start, x.End, y.End)).ToArray();
+    }
+
+    internal static async Task<IReadOnlyList<OcrLine>> RecognizeBitmapAsync(Bitmap bitmap,
+        Func<byte[], int, int, CancellationToken, Task<IReadOnlyList<OcrLine>>> recognize, CancellationToken token)
+    {
+        var tiles = RecognitionTiles(bitmap.Size);
+        var candidates = new List<(OcrLine Line, Rectangle Tile, bool Cut)>();
+        foreach (var tile in tiles)
+        {
+            var lines = await ReadTileAsync(tile);
+            if (tiles.Length == 1) return lines;
+            foreach (var line in lines)
+            {
+                var bounds = line.Bounds;
+                var cut = (tile.Left > 0 && bounds.Left <= tile.Left + 6) || (tile.Right < bitmap.Width && bounds.Right >= tile.Right - 6) ||
+                    (tile.Top > 0 && bounds.Top <= tile.Top + 6) || (tile.Bottom < bitmap.Height && bounds.Bottom >= tile.Bottom - 6);
+                candidates.Add((line, tile, cut));
+            }
+        }
+
+        // shortcut: reread up to 24 clipped rows, batch repair if dense wide documents need more.
+        var repairs = 0;
+        for (var i = 0; i < candidates.Count && repairs < 24; i++)
+        {
+            var left = candidates[i];
+            if (!left.Cut || left.Tile.Right >= bitmap.Width || left.Line.Bounds.Right < left.Tile.Right - 6) continue;
+            for (var j = i + 1; j < candidates.Count; j++)
+            {
+                var right = candidates[j];
+                if (!right.Cut || right.Tile.Top != left.Tile.Top || right.Tile.Left <= left.Tile.Left ||
+                    right.Line.Bounds.Left > right.Tile.Left + 6 || !OnSameRow(left.Line.Bounds, right.Line.Bounds) ||
+                    left.Line.Bounds.Right - right.Line.Bounds.Left < 8 || right.Line.Bounds.Right <= left.Line.Bounds.Right)
+                    continue;
+                var bounds = left.Line.Bounds.Union(right.Line.Bounds);
+                var band = Rectangle.Intersect(new Rectangle(Point.Empty, bitmap.Size), Rectangle.FromLTRB(
+                    (int)Math.Floor(bounds.Left) - 16, (int)Math.Floor(bounds.Top) - 28,
+                    (int)Math.Ceiling(bounds.Right) + 16, (int)Math.Ceiling(bounds.Bottom) + 28));
+                if (GetRecognitionSize(band.Width, band.Height) != band.Size) continue;
+                repairs++;
+                var reread = (await ReadTileAsync(band)).Where(line => OnSameRow(bounds, line.Bounds)).ToArray();
+                if (reread.Length == 1 && reread[0].Text.Length >= Math.Max(left.Line.Text.Length, right.Line.Text.Length))
+                {
+                    candidates[i] = (reread[0], band, false);
+                    candidates.RemoveAt(j);
+                }
+                break;
+            }
+        }
+
+        var kept = new List<(OcrLine Line, Rectangle Tile, bool Cut)>();
+        foreach (var candidate in candidates.OrderBy(entry => string.IsNullOrWhiteSpace(entry.Line.Text))
+                     .ThenBy(entry => entry.Cut).ThenByDescending(entry => entry.Line.Bounds.Width).ThenByDescending(entry => entry.Line.Confidence))
+        {
+            token.ThrowIfCancellationRequested();
+            if (!kept.Any(other => other.Tile != candidate.Tile && CoversSameLine(other.Line.Bounds, candidate.Line.Bounds)))
+                kept.Add(candidate);
+        }
+        return kept.Select(entry => entry.Line).OrderBy(line => line.Bounds.Top).ThenBy(line => line.Bounds.Left).ToArray();
+
+        async Task<IReadOnlyList<OcrLine>> ReadTileAsync(Rectangle tile)
+        {
+            token.ThrowIfCancellationRequested();
+            var png = await Task.Run(() =>
+            {
+                using var cropped = tiles.Length == 1 ? null : bitmap.Clone(tile, PixelFormat.Format24bppRgb);
+                using var stream = new MemoryStream();
+                (cropped ?? bitmap).Save(stream, ImageFormat.Png);
+                return stream.ToArray();
+            }, token);
+            IReadOnlyList<OcrLine> lines;
+            try { lines = await recognize(png, tile.Width, tile.Height, token); }
+            finally { Array.Clear(png); }
+            token.ThrowIfCancellationRequested();
+            return tile.Location == Point.Empty ? lines : lines.Select(line => line with { Bounds = line.Bounds with
+                { Left = line.Bounds.Left + tile.Left, Top = line.Bounds.Top + tile.Top } }).ToArray();
+        }
+    }
+
+    private static bool CoversSameLine(RectD a, RectD b) =>
+        OnSameRow(a, b) && Math.Min(a.Right, b.Right) - Math.Max(a.Left, b.Left) >= .8 * Math.Min(a.Width, b.Width);
+
+    private static bool OnSameRow(RectD a, RectD b) =>
+        Math.Min(a.Bottom, b.Bottom) - Math.Max(a.Top, b.Top) >= .8 * Math.Min(a.Height, b.Height) &&
+        Math.Abs(a.Top + a.Height / 2 - b.Top - b.Height / 2) <= .35 * Math.Max(a.Height, b.Height);
+
     public static RectD? GetRegionBounds(nint hwnd)
     {
         if (!GetClientRect(hwnd, out var client) || !ClientToScreen(hwnd, ref client.Origin)) return null;
@@ -56,7 +158,6 @@ public sealed class ScreenOcrCapture : IDisposable
         var usePaddle = OcrHostClient.IsConfigured(componentDirectory);
         if (!usePaddle && !BasicOcr.IsAvailable) return new(CaptureStatus.OcrUnavailable);
         if (!await _gate.WaitAsync(0, cancellationToken)) return new(CaptureStatus.Busy);
-        byte[]? png = null;
         try
         {
             var allowed = CaptureSecurity.CheckWindow(hwnd);
@@ -91,70 +192,52 @@ public sealed class ScreenOcrCapture : IDisposable
                 return new(CaptureStatus.OcrNoText);
             if (IsOccluded(hwnd, region, out var ownWindows) || (manualRegion is not null && ownWindows.Count > 0))
                 return new(CaptureStatus.OcrOccluded);
-            var recognitionSize = GetRecognitionSize((int)region.Width, (int)region.Height);
-            var raster = await Task.Run(() =>
+            using var raster = await Task.Run(() =>
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                using var bitmap = new Bitmap((int)region.Width, (int)region.Height, PixelFormat.Format24bppRgb);
-                using (var graphics = Graphics.FromImage(bitmap))
+                var bitmap = new Bitmap((int)region.Width, (int)region.Height, PixelFormat.Format24bppRgb);
+                try
                 {
+                    using var graphics = Graphics.FromImage(bitmap);
                     graphics.CopyFromScreen((int)region.Left, (int)region.Top, 0, 0, bitmap.Size);
                     foreach (var rect in ownWindows)
                         graphics.FillRectangle(Brushes.White, (float)(rect.Left-region.Left), (float)(rect.Top-region.Top),
                             (float)rect.Width, (float)rect.Height);
-                }
-                // 可信选区只保留行内像素，不把包围盒空隙送入识别器。
-                if (selection is not null)
-                {
-                    using var graphics = Graphics.FromImage(bitmap);
-                    using var outside = new Region(new Rectangle(0, 0, bitmap.Width, bitmap.Height));
-                    foreach (var rect in selection)
+                    if (selection is not null && manualRegion is null)
                     {
-                        cancellationToken.ThrowIfCancellationRequested();
-                        outside.Exclude(new RectangleF((float)(rect.Left-region.Left), (float)(rect.Top-region.Top), (float)rect.Width, (float)rect.Height));
+                        // 可信选区只保留行内像素，不把包围盒空隙送入识别器。
+                        using var outside = new Region(new Rectangle(0, 0, bitmap.Width, bitmap.Height));
+                        foreach (var rect in selection)
+                        {
+                            cancellationToken.ThrowIfCancellationRequested();
+                            outside.Exclude(new RectangleF((float)(rect.Left-region.Left), (float)(rect.Top-region.Top), (float)rect.Width, (float)rect.Height));
+                        }
+                        graphics.FillRegion(Brushes.White, outside);
                     }
-                    graphics.FillRegion(Brushes.White, outside);
+                    return bitmap;
                 }
-                using var stream = new MemoryStream();
-                if (recognitionSize.Width == bitmap.Width && recognitionSize.Height == bitmap.Height)
-                    bitmap.Save(stream, ImageFormat.Png);
-                else
+                catch
                 {
-                    using var resized = new Bitmap(recognitionSize.Width, recognitionSize.Height);
-                    using (var graphics = Graphics.FromImage(resized))
-                    {
-                        graphics.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
-                        graphics.DrawImage(bitmap, 0, 0, resized.Width, resized.Height);
-                    }
-                    resized.Save(stream, ImageFormat.Png);
+                    bitmap.Dispose();
+                    throw;
                 }
-                return stream.ToArray();
             }, cancellationToken);
-            png = raster;
             cancellationToken.ThrowIfCancellationRequested();
             allowed = CaptureSecurity.CheckWindow(hwnd);
             if (allowed != CaptureStatus.Success) return new(allowed);
             if (IsOccluded(hwnd, region, out var afterWindows) || !ownWindows.SequenceEqual(afterWindows))
                 return new(CaptureStatus.OcrOccluded);
-            IReadOnlyList<OcrLine> lines;
-            if (usePaddle)
+            if (usePaddle && (_client is null || !string.Equals(_client.DirectoryPath, componentDirectory, StringComparison.OrdinalIgnoreCase)))
             {
-                if (_client is null || !string.Equals(_client.DirectoryPath, componentDirectory, StringComparison.OrdinalIgnoreCase))
-                {
-                    _client?.Dispose();
-                    _client = new OcrHostClient(componentDirectory);
-                }
-                lines = await _client.RecognizeAsync(png, recognitionSize.Width, recognitionSize.Height, cancellationToken);
+                _client?.Dispose();
+                _client = new OcrHostClient(componentDirectory);
             }
-            else
-            {
-                lines = await BasicOcr.RecognizeAsync(png, cancellationToken);
-            }
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadline.CancelAfter(TimeSpan.FromSeconds(30));
+            var lines = await RecognizeBitmapAsync(raster, usePaddle ? _client!.RecognizeAsync :
+                (png, _, _, token) => BasicOcr.RecognizeAsync(png, token), deadline.Token);
             var screenLines = lines.Select(line => line with { Bounds = line.Bounds with
-                { Left = line.Bounds.Left * region.Width / recognitionSize.Width + region.Left,
-                    Top = line.Bounds.Top * region.Height / recognitionSize.Height + region.Top,
-                    Width = line.Bounds.Width * region.Width / recognitionSize.Width,
-                    Height = line.Bounds.Height * region.Height / recognitionSize.Height } }).ToArray();
+                { Left = line.Bounds.Left + region.Left, Top = line.Bounds.Top + region.Top } }).ToArray();
             var block = selection is not null ? OcrBlockSelector.InSelection(screenLines, selection)
                 : OcrBlockSelector.AtPoint(screenLines, point.X, point.Y);
             if (block is null || block.Lines.All(line => string.IsNullOrWhiteSpace(line.Text))) return new(CaptureStatus.OcrNoText);
@@ -173,7 +256,7 @@ public sealed class ScreenOcrCapture : IDisposable
             System.Runtime.InteropServices.ExternalException or InvalidOperationException or ArgumentException or KeyNotFoundException or
             Tesseract.TesseractException or DllNotFoundException or TypeInitializationException)
         { return new(CaptureStatus.OcrFailed); }
-        finally { if (png is not null) Array.Clear(png); _gate.Release(); }
+        finally { _gate.Release(); }
     }
 
     public static RectD PlanRegion(RectD client, RectD work, double x, double y, IReadOnlyList<RectD>? selection)

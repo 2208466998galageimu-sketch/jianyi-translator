@@ -6,15 +6,15 @@ using Thanslator.Core;
 
 namespace Thanslator.Translation;
 
-public sealed record RecommendedLocalModel(string Tag, string Name, string Use, long DownloadBytes);
+public sealed record RecommendedLocalModel(string Tag, string Name, string Use, long DownloadBytes, string ManifestSha256, int ManifestBytes);
 
 public sealed class LocalModelDownloads(HttpClient http)
 {
     public static IReadOnlyList<RecommendedLocalModel> Recommended { get; } = Array.AsReadOnly(new[] {
-        new RecommendedLocalModel("qwen2.5:1.5b", "Qwen2.5 · 1.5B", "下载体积较小", 1_000_000_000),
-        new RecommendedLocalModel("qwen2.5:3b", "Qwen2.5 · 3B", "较小规格", 1_900_000_000),
-        new RecommendedLocalModel("qwen2.5:7b", "Qwen2.5 · 7B", "中等规格", 4_700_000_000),
-        new RecommendedLocalModel("qwen2.5:14b", "Qwen2.5 · 14B", "较高资源需求", 9_000_000_000) });
+        new RecommendedLocalModel("qwen2.5:1.5b", "Qwen2.5 · 1.5B", "下载体积较小", 986_061_892, "65ec06548149b04c096a120e4a6da9d4017ea809c91734ea5631e89f96ddc57b", 857),
+        new RecommendedLocalModel("qwen2.5:3b", "Qwen2.5 · 3B", "较小规格", 1_929_912_432, "357c53fb659c5076de1d65ccb0b397446227b71a42be9d1603d46168015c9e4b", 857),
+        new RecommendedLocalModel("qwen2.5:7b", "Qwen2.5 · 7B", "中等规格", 4_683_087_332, "845dbda0ea48ed749caafd9e6037047aa19acfcfd82e704d7ca97d631a0b697e", 858),
+        new RecommendedLocalModel("qwen2.5:14b", "Qwen2.5 · 14B", "较高资源需求", 8_988_124_069, "7cdf5a0187d5c58cc5d369b255592f7841d1c4696d45a8c8a9489440385b22f6", 858) });
 
     public static Uri ResolveRoot(string address)
     {

@@ -12,6 +12,7 @@ public sealed record DownloadFootprint(long TotalBytes, long RemainingBytes, boo
 
 public static class ModelFileDownload
 {
+    private const long DefaultFileLimit = 4L * 1024 * 1024 * 1024;
     private static readonly TimeSpan IdleTimeout = TimeSpan.FromSeconds(30);
 
     public static HttpClient CreateClient()
@@ -44,23 +45,30 @@ public static class ModelFileDownload
             throw new IOException("下载位置空间不足，请释放空间或更换下载位置。");
     }
 
-    public static async Task EnsurePackageAsync(HttpClient http, string root, IReadOnlyList<ModelArtifact> files,
-        IProgress<string>? progress, CancellationToken token)
+    public static Task EnsurePackageAsync(HttpClient http, string root, IReadOnlyList<ModelArtifact> files,
+        IProgress<string>? progress, CancellationToken token) => EnsurePackageAsync(http, root, files, progress, token, DefaultFileLimit);
+
+    internal static async Task EnsurePackageAsync(HttpClient http, string root, IReadOnlyList<ModelArtifact> files,
+        IProgress<string>? progress, CancellationToken token, long fileLimit)
     {
         var total = files.Sum(file => file.Size);
         long completed = 0;
         foreach (var file in files)
         {
-            await EnsureAsync(http, root, file, progress, token, (completed, total));
+            await EnsureFileAsync(http, root, file, progress, token, (completed, total), fileLimit);
             completed += file.Size;
         }
     }
 
-    public static async Task EnsureAsync(HttpClient http, string root, ModelArtifact file,
-        IProgress<string>? progress, CancellationToken token, (long Completed, long Total)? package = null)
+    public static Task EnsureAsync(HttpClient http, string root, ModelArtifact file,
+        IProgress<string>? progress, CancellationToken token, (long Completed, long Total)? package = null) =>
+        EnsureFileAsync(http, root, file, progress, token, package, DefaultFileLimit);
+
+    private static async Task EnsureFileAsync(HttpClient http, string root, ModelArtifact file,
+        IProgress<string>? progress, CancellationToken token, (long Completed, long Total)? package, long fileLimit)
     {
         if (!Uri.TryCreate(file.Url, UriKind.Absolute, out var url) || url.Scheme != "https" ||
-            file.Size <= 0 || file.Size > 4L * 1024 * 1024 * 1024 || file.Sha256.Length != 64 || !file.Sha256.All(Uri.IsHexDigit))
+            file.Size <= 0 || file.Size > fileLimit || file.Sha256.Length != 64 || !file.Sha256.All(Uri.IsHexDigit))
             throw new InvalidDataException("模型下载清单无效。");
 
         var target = LanguagePack.ResolvePath(root, file.Path);

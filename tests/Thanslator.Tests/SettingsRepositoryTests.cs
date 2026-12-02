@@ -7,6 +7,23 @@ namespace Thanslator.Tests;
 public sealed class SettingsRepositoryTests
 {
     [Fact]
+    public async Task WindowsOnTop_DefaultsOnAndPersistsWhenTurnedOff()
+    {
+        var path = NewDatabasePath();
+        try
+        {
+            var store = new SettingsRepository(path);
+            await store.InitializeAsync();
+            var draft = await store.LoadAsync();
+            Assert.True(draft.WindowsOnTop);
+            draft.WindowsOnTop = false;
+            await store.SaveAsync(draft);
+            Assert.False((await new SettingsRepository(path).LoadAsync()).WindowsOnTop);
+        }
+        finally { Cleanup(path); }
+    }
+
+    [Fact]
     public async Task LocalAutoDirection_RequiresOptInAndSurvivesReopening()
     {
         var path = NewDatabasePath();

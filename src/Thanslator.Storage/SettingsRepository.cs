@@ -202,6 +202,7 @@ public sealed class SettingsRepository
             ["localMtModelStatus"] = JsonSerializer.Serialize(settings.LocalMtModelStatus, JsonOptions),
             ["allowUnofficialProviders"] = JsonSerializer.Serialize(settings.AllowUnofficialProviders, JsonOptions),
             ["clipboardFallback"] = JsonSerializer.Serialize(settings.ClipboardFallback, JsonOptions),
+            ["windowsOnTop"] = JsonSerializer.Serialize(settings.WindowsOnTop, JsonOptions),
             ["ocrShortWords"] = JsonSerializer.Serialize(settings.OcrShortWords, JsonOptions),
             ["ocrMediumWords"] = JsonSerializer.Serialize(settings.OcrMediumWords, JsonOptions),
             ["ocrShortSeconds"] = JsonSerializer.Serialize(settings.OcrShortSeconds, JsonOptions),
@@ -229,6 +230,7 @@ public sealed class SettingsRepository
         return new AppSettings
         {
             Enabled = Read(map, "enabled", defaults.Enabled),
+            WindowsOnTop = Read(map, "windowsOnTop", defaults.WindowsOnTop),
             LiteralMode = Read(map, "literalMode", defaults.LiteralMode),
             IncludePhrases = Read(map, "includePhrases", defaults.IncludePhrases),
             SurfaceMode = Read(map, "surfaceMode", defaults.SurfaceMode),
