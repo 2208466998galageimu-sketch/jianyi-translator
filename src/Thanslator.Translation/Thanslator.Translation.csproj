@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.0" />
     <InternalsVisibleTo Include="Thanslator.Tests" />
     <PackageReference Include="NTextCat" Version="0.3.65" GeneratePathProperty="true" />
     <EmbeddedResource Include="$(PkgNTextCat)/content/Core14.profile.xml" LogicalName="Thanslator.Core14.profile.xml" />
