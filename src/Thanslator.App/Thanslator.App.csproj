@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
-    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4402.50" />
     <EmbeddedResource Include="Settings/more-settings.html" />
     <EmbeddedResource Include="Settings/models.html" />
     <EmbeddedResource Include="Settings/ocr-models.json" />
